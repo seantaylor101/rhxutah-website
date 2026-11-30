@@ -19,6 +19,7 @@ import shareViewRoutes from "./routes/shareView.js";
 import measureRoutes from "./routes/measure.js";
 import timeclockRoutes from "./routes/timeclock.js";
 import payrollRoutes from "./routes/payroll.js";
+import actionsRoutes from "./routes/actions.js";
 import { startReportReminderScheduler } from "./reportReminders.js";
 import { startBackupScheduler, recordActivity } from "./backupService.js";
 import { startGoalReminderScheduler } from "./goalReminders.js";
@@ -67,6 +68,7 @@ app.use("/api/share", shareViewRoutes);
 app.use("/api/measure", measureRoutes);
 app.use("/api/timeclock", timeclockRoutes);
 app.use("/api/payroll", payrollRoutes);
+app.use("/api/actions", actionsRoutes);
 app.use("/api/public", publicCors, publicRoutes);
 
 const clientDist = path.join(__dirname, "../../client/dist");

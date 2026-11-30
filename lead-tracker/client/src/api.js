@@ -134,6 +134,8 @@ export const api = {
     request(`/leads/${id}/payees/${payeeId}/payments`, { method: "POST", body: JSON.stringify(payment) }),
   removePayment: (id, payeeId, paymentId) =>
     request(`/leads/${id}/payees/${payeeId}/payments/${paymentId}`, { method: "DELETE" }),
+  getAgentActions: () => request(`/actions`),
+  decideAgentActions: (decision) => request(`/actions/decide`, { method: "POST", body: JSON.stringify(decision) }),
   markPayeePdfSent: (id, payeeId) => request(`/leads/${id}/payees/${payeeId}/pdf-sent`, { method: "POST" }),
   // binary response, not JSON — bypasses request() for that reason
   fetchPayeePdf: async (id, payeeId) => {

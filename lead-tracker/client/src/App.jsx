@@ -10,7 +10,7 @@ import {
   sidingProduct,
   isQuestionRequired,
 } from "../../shared/tradeQuestions.js";
-import { payeePdfFilename, payeePdfStatus, payeePdfStatusLabel } from "../../shared/payeePdfName.js";
+import { payeePdfFilename, payeePdfStatus, payeePdfStatusLabel, scheduledDayLabel } from "../../shared/payeePdfName.js";
 import { ESTIMATE_BASICS_QUESTIONS, emptyEstimateBasics, missingEstimateBasics, requiredCount, isRequired } from "../../shared/estimateBasics.js";
 import { pushSupported, getPushSubscription, enablePush, disablePush, syncPushSubscriptionRole, ensurePushSubscription } from "./push.js";
 import MeasureScreen from "./measure/MeasureScreen.jsx";
@@ -95,6 +95,13 @@ const Eye = (p) => (
   <Icon {...p}>
     <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z" />
     <circle cx="12" cy="12" r="3" />
+  </Icon>
+);
+const ClipboardCheck = (p) => (
+  <Icon {...p}>
+    <rect x="8" y="2" width="8" height="4" rx="1" />
+    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+    <polyline points="9 14 11 16 15 12" />
   </Icon>
 );
 const Calendar = (p) => (
@@ -1777,12 +1784,25 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leads]);
 
+  // ?view=approvals from a morning-brief push tap
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("view") === "approvals") {
+      setView("approvals");
+      params.delete("view");
+      const rest = params.toString();
+      window.history.replaceState({}, "", window.location.pathname + (rest ? `?${rest}` : ""));
+    }
+  }, []);
+
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
     const onMessage = (event) => {
       if (event.data && event.data.type === "OPEN_LEAD" && event.data.leadId) {
         navigateToLead(event.data.leadId);
         setProfileLeadId(event.data.leadId);
+      } else if (event.data && event.data.type === "OPEN_VIEW" && event.data.view === "approvals") {
+        setView("approvals");
       }
     };
     navigator.serviceWorker.addEventListener("message", onMessage);
@@ -2563,6 +2583,8 @@ function App() {
                     ? "Appointments"
                     : view === "archive"
                     ? "Archive"
+                    : view === "approvals"
+                    ? "Approvals"
                     : ""}
                 </div>
               )}
@@ -2588,6 +2610,7 @@ function App() {
           onOpenWarranty={() => setView("warranty")}
           onOpenCalendar={() => setView("calendar")}
           onOpenAppointments={() => setView("appointments")}
+          onOpenApprovals={() => setView("approvals")}
           onOpenLead={navigateToLead}
           onOpenLeadProfile={(id) => {
             navigateToLead(id);
@@ -2611,6 +2634,8 @@ function App() {
             setProfileLeadId(id);
           }}
         />
+      ) : view === "approvals" && editable ? (
+        <ApprovalsView onBack={() => setView("dashboard")} />
       ) : view === "goals" ? (
         <GoalsView
           settings={settings}
@@ -4585,6 +4610,7 @@ function DashboardView({
   onOpenWarranty,
   onOpenCalendar,
   onOpenAppointments,
+  onOpenApprovals,
   onOpenLead,
   leads,
   onOpenLeadProfile,
@@ -4734,6 +4760,8 @@ function DashboardView({
           )}
         </DashboardTile>
       </div>
+
+      {editable && <ApprovalsTile onClick={onOpenApprovals} />}
 
       <DashboardTile
         onClick={onOpenCalendar}
@@ -13337,3 +13365,194 @@ const profileLinkBtn = {
   color: COLORS.accent,
   cursor: "pointer",
 };
+
+// ---------------------------------------------------------------------------
+// Approvals — Claude's morning brief and the actions it proposes. Owner checks
+// off what Claude may do; Claude only ever works on approved items and
+// reports each one back here (and as a notification).
+
+const ACTION_STATUS_LABEL = {
+  proposed: "Waiting on you",
+  approved: "Approved — queued",
+  rejected: "Skipped",
+  working: "In progress",
+  done: "Done",
+  failed: "Couldn't finish",
+};
+
+function actionStatusColor(status) {
+  if (status === "done") return COLORS.accent;
+  if (status === "failed") return COLORS.rust;
+  if (status === "rejected") return COLORS.muted;
+  return COLORS.amber;
+}
+
+function ApprovalsTile({ onClick }) {
+  const [pending, setPending] = useState(null);
+  useEffect(() => {
+    api
+      .getAgentActions()
+      .then((d) => setPending((d.latest?.actions || []).filter((a) => a.status === "proposed").length))
+      .catch(() => setPending(null));
+  }, []);
+  return (
+    <DashboardTile onClick={onClick} icon={<ClipboardCheck size={16} color={COLORS.accent} />} title="Approvals" accent={COLORS.accent}>
+      <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 22, color: pending ? COLORS.rust : COLORS.ink }}>
+        {pending ?? "—"}
+      </div>
+      <div style={{ fontFamily: FONT_UTIL, fontSize: 11.5, color: COLORS.muted, marginTop: 3 }}>
+        {pending ? `proposed action${pending === 1 ? "" : "s"} waiting on you` : "Nothing waiting"}
+      </div>
+    </DashboardTile>
+  );
+}
+
+function ApprovalsView({ onBack }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [checked, setChecked] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [showSummary, setShowSummary] = useState(true);
+
+  const load = useCallback(() => {
+    api
+      .getAgentActions()
+      .then((d) => {
+        setData(d);
+        setErr("");
+      })
+      .catch((e) => setErr(e.message || "Couldn't load approvals"));
+  }, []);
+  useEffect(load, [load]);
+
+  const brief = data?.latest;
+  const actions = brief?.actions || [];
+  const proposed = actions.filter((a) => a.status === "proposed");
+  const nChecked = proposed.filter((a) => checked[a.id]).length;
+
+  const submit = async (decision) => {
+    setSaving(true);
+    try {
+      const d = await api.decideAgentActions(decision);
+      setData(d);
+      setChecked({});
+      setErr("");
+    } catch (e) {
+      setErr(e.message || "Couldn't save — try again");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const approveChecked = () =>
+    submit({
+      approve: proposed.filter((a) => checked[a.id]).map((a) => a.id),
+      reject: proposed.filter((a) => !checked[a.id]).map((a) => a.id),
+    });
+
+  const text = { fontFamily: FONT_BODY, fontSize: 14, color: COLORS.ink, lineHeight: 1.5 };
+
+  return (
+    <div style={{ maxWidth: 720, margin: "0 auto", padding: "16px 16px 80px" }}>
+      <button onClick={onBack} style={{ ...iconBtnGhost, width: "auto", padding: "4px 8px", marginBottom: 8, gap: 4, display: "inline-flex", alignItems: "center" }}>
+        <ChevronLeft size={16} color={COLORS.muted} />
+        <span style={{ fontFamily: FONT_BODY, fontSize: 13, color: COLORS.muted }}>Dashboard</span>
+      </button>
+
+      {err && <div style={{ ...text, color: COLORS.rust, marginBottom: 12 }}>{err}</div>}
+      {!data && !err && <div style={{ ...text, color: COLORS.muted }}>Loading…</div>}
+      {data && !brief && (
+        <div style={{ ...text, color: COLORS.muted }}>
+          No morning brief yet. Claude posts one each weekday morning with what it found and what it would like to do for you.
+        </div>
+      )}
+
+      {brief && (
+        <>
+          <ProfileSection
+            title={`Morning brief · ${scheduledDayLabel(brief.briefDate) || brief.briefDate}`}
+            right={
+              <button onClick={() => setShowSummary((v) => !v)} style={{ background: "none", border: "none", cursor: "pointer", fontFamily: FONT_BODY, fontSize: 12.5, color: COLORS.accent }}>
+                {showSummary ? "Hide" : "Show"}
+              </button>
+            }
+          >
+            {showSummary && <div style={{ ...text, whiteSpace: "pre-wrap" }}>{brief.summary}</div>}
+          </ProfileSection>
+
+          <ProfileSection title={proposed.length ? "Check what Claude may do" : "Today's actions"}>
+            {actions.length === 0 && <div style={{ ...text, color: COLORS.muted }}>Nothing proposed today.</div>}
+            {actions.map((a) => {
+              const isProposed = a.status === "proposed";
+              return (
+                <label
+                  key={a.id}
+                  style={{
+                    display: "flex",
+                    gap: 10,
+                    alignItems: "flex-start",
+                    padding: "10px 0",
+                    borderBottom: `1px solid ${COLORS.line || "#E5E0D6"}`,
+                    cursor: isProposed ? "pointer" : "default",
+                  }}
+                >
+                  {isProposed ? (
+                    <input
+                      type="checkbox"
+                      checked={!!checked[a.id]}
+                      onChange={(e) => setChecked((c) => ({ ...c, [a.id]: e.target.checked }))}
+                      style={{ width: 20, height: 20, marginTop: 2, flexShrink: 0, accentColor: COLORS.accent }}
+                    />
+                  ) : (
+                    <span style={{ width: 20, flexShrink: 0 }} />
+                  )}
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ ...text, fontWeight: 600, display: "block" }}>{a.title}</span>
+                    {a.detail && <span style={{ ...text, fontSize: 13, color: COLORS.muted, display: "block", whiteSpace: "pre-wrap" }}>{a.detail}</span>}
+                    {!isProposed && (
+                      <span style={{ fontFamily: FONT_UTIL, fontSize: 12, color: actionStatusColor(a.status), display: "block", marginTop: 4 }}>
+                        {ACTION_STATUS_LABEL[a.status] || a.status}
+                        {a.result ? ` — ${a.result}` : ""}
+                      </span>
+                    )}
+                    {(a.status === "approved" || a.status === "rejected") && (
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          submit({ reset: [a.id] });
+                        }}
+                        disabled={saving}
+                        style={{ background: "none", border: "none", padding: 0, marginTop: 4, cursor: "pointer", fontFamily: FONT_BODY, fontSize: 12, color: COLORS.accent, textDecoration: "underline" }}
+                      >
+                        Undo
+                      </button>
+                    )}
+                  </span>
+                </label>
+              );
+            })}
+
+            {proposed.length > 0 && (
+              <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
+                <button
+                  onClick={() => setChecked(Object.fromEntries(proposed.map((a) => [a.id, true])))}
+                  disabled={saving}
+                  style={{ ...actionBtn, background: "transparent", color: COLORS.accent, border: `1px solid ${COLORS.accent}` }}
+                >
+                  Check all
+                </button>
+                <button
+                  onClick={approveChecked}
+                  disabled={saving}
+                  style={{ ...actionBtn, background: COLORS.accent, color: "#fff", flex: 1, opacity: saving ? 0.6 : 1 }}
+                >
+                  {saving ? "Saving…" : nChecked ? `Approve ${nChecked}, skip the rest` : "Skip all"}
+                </button>
+              </div>
+            )}
+          </ProfileSection>
+        </>
+      )}
+    </div>
+  );
+}

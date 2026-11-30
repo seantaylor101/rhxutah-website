@@ -11,7 +11,7 @@ self.addEventListener("push", (event) => {
       body: data.body || "",
       icon: "/icon-192.png",
       badge: "/icon-192.png",
-      data: { leadId: data.leadId || null },
+      data: { leadId: data.leadId || null, view: data.view || null },
     })
   );
 });
@@ -19,7 +19,12 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const leadId = event.notification.data && event.notification.data.leadId;
-  const targetUrl = leadId ? `/?lead=${encodeURIComponent(leadId)}` : "/";
+  const view = event.notification.data && event.notification.data.view;
+  const targetUrl = leadId
+    ? `/?lead=${encodeURIComponent(leadId)}`
+    : view
+    ? `/?view=${encodeURIComponent(view)}`
+    : "/";
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
@@ -28,6 +33,8 @@ self.addEventListener("notificationclick", (event) => {
           client.focus();
           if (leadId && "postMessage" in client) {
             client.postMessage({ type: "OPEN_LEAD", leadId });
+          } else if (view && "postMessage" in client) {
+            client.postMessage({ type: "OPEN_VIEW", view });
           }
           return;
         }
