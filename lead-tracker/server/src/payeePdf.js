@@ -6,6 +6,7 @@ import sharp from "sharp";
 import fs from "node:fs";
 import path from "node:path";
 import { JOB_MEDIA_DIR } from "./uploads.js";
+import { jobTitle, scheduledDayLabel } from "../../shared/payeePdfName.js";
 
 const MAX_IMAGE_DIM = 1400;
 const PHOTO_BOX = [480, 360];
@@ -59,7 +60,12 @@ export async function buildPayeePdf({ lead, payee, media, jobDetails }) {
     doc.on("error", reject);
   });
 
-  doc.font("Helvetica-Bold").fontSize(20).fillColor("#000").text(lead.name || "Job");
+  doc.font("Helvetica-Bold").fontSize(20).fillColor("#000").text(jobTitle(lead));
+  // the day goes right under the title, big enough to read at a glance, so a
+  // sub with several PDFs on their phone knows which job is which day
+  const day = scheduledDayLabel(lead.startDate);
+  doc.font("Helvetica-Bold").fontSize(14).fillColor("#000")
+    .text(day ? `Scheduled: ${day}` : "Scheduled: date not set yet");
   doc.font("Helvetica").fontSize(11).fillColor("#666").text(`Prepared for ${payee.name}`);
   doc.moveDown(1);
 

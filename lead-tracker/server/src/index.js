@@ -26,6 +26,7 @@ import { startAppointmentReminderScheduler } from "./appointmentReminders.js";
 import { startAppointmentDigestScheduler } from "./appointmentDigest.js";
 import { startScheduleReminderScheduler } from "./scheduleReminders.js";
 import { startJobDigestScheduler } from "./jobDigest.js";
+import { startSubPdfDigestScheduler } from "./subPdfDigest.js";
 import { startEditReviewScheduler } from "./editReview.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -90,4 +91,5 @@ startAppointmentReminderScheduler();
 startAppointmentDigestScheduler();
 startScheduleReminderScheduler();
 startJobDigestScheduler();
+startSubPdfDigestScheduler();
 startEditReviewScheduler();

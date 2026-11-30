@@ -24,10 +24,12 @@ import {
   validatePaymentInput,
   addPayment,
   removePayment,
+  markPayeePdfSent,
 } from "../payeeTracking.js";
 import { jobMediaUpload, jobMediaKind, JOB_MEDIA_DIR, SAFE_JOB_MEDIA_FILENAME } from "../uploads.js";
 import { validateMeasureData, parseMeasureData } from "../measureData.js";
 import { buildPayeePdf } from "../payeePdf.js";
+import { payeePdfFilename } from "../../../shared/payeePdfName.js";
 import { deleteMeasureDataForLead } from "./measure.js";
 
 const router = Router();
@@ -971,13 +973,24 @@ router.get("/:id/payees/:payeeId/pdf", requireAuth("owner"), async (req, res) =>
 
   try {
     const pdf = await buildPayeePdf({ lead: row, payee, media: mediaFor(row.id), jobDetails: parseJobDetails(row.jobDetails) });
-    const safeName = (payee.name || "sub").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "") || "sub";
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${safeName}-job-info.pdf"`);
+    res.setHeader("Content-Disposition", `attachment; filename="${payeePdfFilename(row)}"`);
     res.send(pdf);
   } catch {
     res.status(500).json({ error: "Couldn't generate the PDF — try again" });
   }
+});
+
+// the phone marks a payee's PDF as sent once the share sheet goes through,
+// along with the start date it was sent for — the Friday report uses that to
+// tell "sent" apart from "sent, but the job moved since, so resend"
+router.post("/:id/payees/:payeeId/pdf-sent", requireAuth("owner"), (req, res) => {
+  const row = getLeadOr404(req.params.id, res);
+  if (!row) return;
+  const next = markPayeePdfSent(parsePayees(row.payees), req.params.payeeId, row.startDate);
+  if (!next) return res.status(404).json({ error: "Payee not found" });
+  db.prepare(`UPDATE leads SET payees = ? WHERE id = ?`).run(JSON.stringify(next), row.id);
+  res.json(forRole(req.role, rowToLead(db.prepare(`SELECT * FROM leads WHERE id = ?`).get(row.id))));
 });
 
 router.delete("/:id", requireAuth("owner"), (req, res) => {

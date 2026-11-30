@@ -1,3 +1,4 @@
+import { payeePdfStatus } from "../../shared/payeePdfName.js";
 import { randomUUID } from "node:crypto";
 
 export const PAYEE_ROLES = new Set(["sub", "pm"]);
@@ -99,3 +100,18 @@ export function removePayment(payees, payeeId, paymentId) {
 export function totalPaid(payee) {
   return payee.payments.reduce((sum, p) => sum + p.amount, 0);
 }
+
+// records that this payee's job PDF went out, and for which start date — a
+// job rescheduled after that shows as needing a resend
+export function markPayeePdfSent(payees, payeeId, startDate, now = new Date()) {
+  let found = false;
+  const next = payees.map((p) => {
+    if (p.id !== payeeId) return p;
+    found = true;
+    return { ...p, pdfSentAt: now.toISOString(), pdfSentForDate: startDate || null };
+  });
+  return found ? next : null;
+}
+
+
+export { payeePdfStatus };

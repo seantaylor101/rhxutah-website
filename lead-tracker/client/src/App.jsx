@@ -10,6 +10,7 @@ import {
   sidingProduct,
   isQuestionRequired,
 } from "../../shared/tradeQuestions.js";
+import { payeePdfFilename, payeePdfStatus, payeePdfStatusLabel } from "../../shared/payeePdfName.js";
 import { ESTIMATE_BASICS_QUESTIONS, emptyEstimateBasics, missingEstimateBasics, requiredCount, isRequired } from "../../shared/estimateBasics.js";
 import { pushSupported, getPushSubscription, enablePush, disablePush, syncPushSubscriptionRole, ensurePushSubscription } from "./push.js";
 import MeasureScreen from "./measure/MeasureScreen.jsx";
@@ -2116,6 +2117,12 @@ function App() {
     setLeads((prev) => prev.map((l) => (l.id === id ? updated : l)));
   };
 
+  const markPayeePdfSentOnLead = async (id, payeeId) => {
+    const updated = await api.markPayeePdfSent(id, payeeId);
+    leadsVersionRef.current++;
+    setLeads((prev) => prev.map((l) => (l.id === id ? updated : l)));
+  };
+
   const removePaymentFromLead = async (id, payeeId, paymentId) => {
     const updated = await api.removePayment(id, payeeId, paymentId);
     leadsVersionRef.current++;
@@ -3046,6 +3053,7 @@ function App() {
           onRemovePayee={removePayeeFromLead}
           onRecordPayment={recordPaymentOnLead}
           onRemovePayment={removePaymentFromLead}
+          onPayeePdfSent={markPayeePdfSentOnLead}
           materialSuppliers={settings.materialSuppliers}
           onAddMaterialSupplier={addMaterialSupplier}
         />
@@ -9187,6 +9195,7 @@ function LeadProfileModal({
   onRemovePayee,
   onRecordPayment,
   onRemovePayment,
+  onPayeePdfSent,
   mapsPreference,
   materialSuppliers,
   onAddMaterialSupplier,
@@ -9297,17 +9306,20 @@ function LeadProfileModal({
   // own PDF viewer still has its own share button
   const sharePayeePdf = async (payee) => {
     const blob = await api.fetchPayeePdf(lead.id, payee.id);
-    const safeName = payee.name.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "") || "sub";
-    const file = new File([blob], `${safeName}-job-info.pdf`, { type: "application/pdf" });
+    const file = new File([blob], payeePdfFilename(lead), { type: "application/pdf" });
     let shared = false;
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
         await navigator.share({ files: [file] });
         shared = true;
       } catch (e) {
-        if (e.name === "AbortError") shared = true; // user backed out of the share sheet — not an error
+        if (e.name === "AbortError") return; // user backed out of the share sheet — not an error, and nothing went out
       }
     }
+    // a completed share counts as sent (for the Friday "PDFs to send"
+    // report); the open-in-viewer fallback doesn't, since we can't tell
+    // whether it was forwarded from there — that one gets marked by hand
+    if (shared) onPayeePdfSent?.(lead.id, payee.id).catch(() => {});
     if (!shared) {
       const url = URL.createObjectURL(blob);
       window.open(url, "_blank");
@@ -9719,6 +9731,7 @@ function LeadProfileModal({
           onRecordPayment={() => setPayingPayee(subProfilePayee)}
           onRemovePayment={(paymentId) => onRemovePayment(lead.id, subProfilePayee.id, paymentId)}
           onSharePdf={() => sharePayeePdf(subProfilePayee)}
+          onMarkPdfSent={() => onPayeePdfSent(lead.id, subProfilePayee.id)}
           onCreateShare={onCreateShare}
           onRevokeShare={onRevokeShare}
         />
@@ -10265,7 +10278,7 @@ function ShareLinkControl({ lead, onCreate, onRevoke }) {
 // the two ways to hand them their info — a PDF or the job's no-login share
 // link (the only place that link lives now; it used to have its own section
 // on the main profile).
-function SubProfileModal({ lead, payee, onClose, onEdit, onRemove, onRecordPayment, onRemovePayment, onSharePdf, onCreateShare, onRevokeShare }) {
+function SubProfileModal({ lead, payee, onClose, onEdit, onRemove, onRecordPayment, onRemovePayment, onSharePdf, onMarkPdfSent, onCreateShare, onRevokeShare }) {
   useModalBackClose(onClose);
   const [confirmDel, setConfirmDel] = useState(false);
   const [sharingPdf, setSharingPdf] = useState(false);
@@ -10372,6 +10385,27 @@ function SubProfileModal({ lead, payee, onClose, onEdit, onRemove, onRecordPayme
             <ShareIcon size={16} color="#fff" /> {sharingPdf ? "Preparing…" : "Share PDF"}
           </button>
           {pdfErr && <div style={{ fontFamily: FONT_BODY, fontSize: 12.5, color: COLORS.rust, marginBottom: 10 }}>{pdfErr}</div>}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 }}>
+            <span
+              style={{
+                fontFamily: FONT_BODY,
+                fontSize: 12.5,
+                color: payeePdfStatus(payee, lead.startDate) === "sent" ? COLORS.muted : COLORS.rust,
+              }}
+            >
+              {payeePdfStatusLabel(payee, lead.startDate)}
+            </span>
+            {payeePdfStatus(payee, lead.startDate) !== "sent" && (
+              // for a PDF that went out some other way (opened in the
+              // viewer and forwarded from there, or texted by hand)
+              <button
+                onClick={() => onMarkPdfSent().catch((e) => setPdfErr(e.message || "Couldn't mark it sent — try again."))}
+                style={{ background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: FONT_BODY, fontSize: 12.5, color: COLORS.accent, textDecoration: "underline", flexShrink: 0 }}
+              >
+                Mark as sent
+              </button>
+            )}
+          </div>
           <ShareLinkControl lead={lead} onCreate={onCreateShare} onRevoke={onRevokeShare} />
         </ProfileSection>
 
