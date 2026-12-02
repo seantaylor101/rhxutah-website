@@ -3,9 +3,7 @@
 // every job reference photo — nothing about other payees or other jobs.
 import PDFDocument from "pdfkit";
 import sharp from "sharp";
-import fs from "node:fs";
-import path from "node:path";
-import { JOB_MEDIA_DIR } from "./uploads.js";
+import { readMedia } from "./mediaStore.js";
 
 const MAX_IMAGE_DIM = 1400;
 const PHOTO_BOX = [480, 360];
@@ -14,10 +12,11 @@ const PHOTO_BOX = [480, 360];
 // photo gets normalized to jpeg here. A photo that fails to convert (a
 // corrupt file, or HEIC decoding unsupported in this environment) is just
 // skipped rather than failing the whole PDF.
-async function toEmbeddableJpeg(absPath) {
+async function toEmbeddableJpeg(filename) {
   try {
-    if (!fs.existsSync(absPath)) return null;
-    return await sharp(absPath)
+    const input = await readMedia("job", filename);
+    if (!input) return null;
+    return await sharp(input)
       .rotate()
       .resize({ width: MAX_IMAGE_DIM, height: MAX_IMAGE_DIM, fit: "inside", withoutEnlargement: true })
       .jpeg({ quality: 82 })
@@ -102,7 +101,7 @@ export async function buildPayeePdf({ lead, payee, media, jobDetails }) {
     for (const photo of photos) {
       const filename = (photo.filename || photo.url || "").split("/").pop();
       if (!filename) continue;
-      const buf = await toEmbeddableJpeg(path.join(JOB_MEDIA_DIR, filename));
+      const buf = await toEmbeddableJpeg(filename);
       if (!buf) continue;
       const bottomLimit = doc.page.height - doc.page.margins.bottom;
       if (doc.y + PHOTO_BOX[1] > bottomLimit) doc.addPage();

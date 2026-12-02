@@ -1,3 +1,5 @@
+import { shrinkImages } from "./shrinkImage.js";
+
 const BASE = "/api";
 
 async function request(path, options = {}) {
@@ -103,6 +105,9 @@ export const api = {
   updateSettings: (patch) => request("/settings", { method: "PATCH", body: JSON.stringify(patch) }),
   addMaterialSupplier: (name) => request("/settings/material-suppliers", { method: "POST", body: JSON.stringify({ name }) }),
   listBackups: () => request("/backups"),
+  driveStatus: () => request("/drive/status"),
+  driveDisconnect: () => request("/drive/disconnect", { method: "POST" }),
+  driveSync: () => request("/drive/sync", { method: "POST" }),
   restoreBackup: (filename) => request(`/backups/${encodeURIComponent(filename)}/restore`, { method: "POST" }),
   vapidPublicKey: () => request("/push/vapid-public-key"),
   pushSubscribe: (subscription) => request("/push/subscribe", { method: "POST", body: JSON.stringify(subscription) }),
@@ -119,10 +124,10 @@ export const api = {
     }),
   editWarrantyRequest: (id, patch) => request(`/warranty/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteWarrantyRequest: (id) => request(`/warranty/${id}`, { method: "DELETE" }),
-  uploadWarrantyPhotos: (id, files, type, onProgress) => {
+  uploadWarrantyPhotos: async (id, files, type, onProgress) => {
     const form = new FormData();
     if (type) form.append("type", type);
-    for (const file of files) form.append("photos", file);
+    for (const file of await shrinkImages(files)) form.append("photos", file);
     return requestFormWithProgress(`/warranty/${id}/photos`, form, onProgress);
   },
   deleteWarrantyPhoto: (id, photoId) => request(`/warranty/${id}/photos/${photoId}`, { method: "DELETE" }),
@@ -148,9 +153,10 @@ export const api = {
   createLeadShare: (id) => request(`/leads/${id}/share`, { method: "POST" }),
   revokeLeadShare: (id) => request(`/leads/${id}/share`, { method: "DELETE" }),
   getShare: (token) => request(`/share/${token}`),
-  uploadLeadMedia: (id, files, onProgress) => {
+  uploadLeadMedia: async (id, files, onProgress) => {
     const form = new FormData();
-    for (const file of files) form.append("media", file);
+    // photos get shrunk on the phone first; videos pass through as-is
+    for (const file of await shrinkImages(files)) form.append("media", file);
     return requestFormWithProgress(`/leads/${id}/media`, form, onProgress);
   },
   deleteLeadMedia: (id, mediaId) => request(`/leads/${id}/media/${mediaId}`, { method: "DELETE" }),

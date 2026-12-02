@@ -1,8 +1,8 @@
 import { Router } from "express";
-import path from "node:path";
 import { db } from "../db.js";
 import { parseJobDetails } from "../jobDetails.js";
-import { JOB_MEDIA_DIR, SAFE_JOB_MEDIA_FILENAME } from "../uploads.js";
+import { SAFE_JOB_MEDIA_FILENAME } from "../uploads.js";
+import { sendMedia } from "../mediaStore.js";
 
 const router = Router();
 
@@ -49,9 +49,7 @@ router.get("/:token/media/:filename", (req, res) => {
   const owned = db.prepare(`SELECT 1 FROM lead_media WHERE leadId = ? AND filename = ?`).get(lead.id, filename);
   if (!owned) return res.status(404).end();
 
-  res.sendFile(path.join(JOB_MEDIA_DIR, filename), (err) => {
-    if (err && !res.headersSent) res.status(404).end();
-  });
+  sendMedia("job", filename, req, res);
 });
 
 export default router;

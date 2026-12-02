@@ -199,6 +199,35 @@ Code: `server/src/{employees,payroll}.js`, `server/src/routes/{timeclock,payroll
 `client/src/payroll/`. The daily JSON backups cover leads only; time-clock data lives in `leads.db`
 on the persistent disk.
 
+## Photo storage in Google Drive
+
+Job photos/videos and warranty photos are shrunk on the phone before upload
+(long edge 2048 px, JPEG — see `client/src/shrinkImage.js`), land on the
+Render disk, and about a minute later are moved into the owner's Google Drive
+under **Lead Hammer Photos/** (`server/src/mediaStore.js`). The app streams
+them back from Drive when viewed. Deleting a photo in the app moves the Drive
+copy to Drive's trash (recoverable for 30 days). Measurement photos stay on
+the Render disk. Until Drive is connected, everything stays on disk as before.
+
+One-time setup:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a
+   project (or use an existing one) and enable the **Google Drive API**.
+2. **Google Auth Platform → Branding / Audience**: set up the consent screen.
+   With a Google Workspace account choose **Internal**. Otherwise choose
+   External and click **Publish app** — an External app left in "Testing"
+   has its access expire every 7 days.
+3. **Data access**: add the scope `https://www.googleapis.com/auth/drive.file`
+   (the app can only see files it creates itself).
+4. **Clients → Create client → Web application**. Add this authorized
+   redirect URI (Settings → Google Drive in the app shows the exact one):
+   `https://rhxutah-website.onrender.com/api/drive/callback`
+5. In Render, set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from that
+   client, and let it redeploy.
+6. In the app (owner login): **Settings → Google Drive photo storage →
+   Connect Google Drive**, and sign in with the Google account whose Drive
+   should hold the photos. Existing photos start moving right away.
+
 ## Changing passcodes
 
 Update `OWNER_PASSCODE` / `VIEWER_PASSCODE` in your environment and restart the app. Existing

@@ -1,11 +1,10 @@
 import { Router } from "express";
-import fs from "node:fs";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { db } from "../db.js";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { sendPushToRole } from "../pushService.js";
-import { warrantyPhotoUpload, WARRANTY_PHOTOS_DIR, SAFE_FILENAME } from "../uploads.js";
+import { warrantyPhotoUpload, SAFE_FILENAME } from "../uploads.js";
+import { sendMedia, removeMedia, scheduleSweepSoon } from "../mediaStore.js";
 import { logMove } from "../activityLog.js";
 
 const router = Router();
@@ -192,6 +191,7 @@ router.post("/:id/photos", requireAuth("viewer"), (req, res) => {
       for (const f of uploaded) insert.run(randomUUID(), row.id, f.filename, type, now);
     });
     tx(files);
+    scheduleSweepSoon();
 
     res.status(201).json(withPhotos(row));
   });
@@ -210,15 +210,13 @@ router.delete("/:id/photos/:photoId", requireAuth("owner"), (req, res) => {
   db.prepare(`DELETE FROM warranty_photos WHERE id = ?`).run(photo.id);
   res.json(withPhotos(row));
 
-  fs.unlink(path.join(WARRANTY_PHOTOS_DIR, photo.filename), () => {});
+  removeMedia("warranty", photo.filename);
 });
 
 router.get("/photos/:filename", requireAuth("viewer"), (req, res) => {
   const { filename } = req.params;
   if (!SAFE_FILENAME.test(filename)) return res.status(400).end();
-  res.sendFile(path.join(WARRANTY_PHOTOS_DIR, filename), (err) => {
-    if (err && !res.headersSent) res.status(404).end();
-  });
+  sendMedia("warranty", filename, req, res);
 });
 
 router.delete("/:id", requireAuth("owner"), (req, res) => {
@@ -229,7 +227,7 @@ router.delete("/:id", requireAuth("owner"), (req, res) => {
   db.prepare(`DELETE FROM warranty_requests WHERE id = ?`).run(row.id);
   res.status(204).end();
 
-  for (const p of photos) fs.unlink(path.join(WARRANTY_PHOTOS_DIR, p.filename), () => {});
+  for (const p of photos) removeMedia("warranty", p.filename);
 });
 
 export default router;
