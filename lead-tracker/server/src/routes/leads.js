@@ -1,6 +1,5 @@
 import { Router } from "express";
 import fs from "node:fs";
-import path from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { db } from "../db.js";
 import { requireAuth } from "../middleware/requireAuth.js";
@@ -25,7 +24,8 @@ import {
   addPayment,
   removePayment,
 } from "../payeeTracking.js";
-import { jobMediaUpload, jobMediaKind, JOB_MEDIA_DIR, SAFE_JOB_MEDIA_FILENAME } from "../uploads.js";
+import { jobMediaUpload, jobMediaKind, SAFE_JOB_MEDIA_FILENAME } from "../uploads.js";
+import { sendMedia, removeMedia, scheduleSweepSoon } from "../mediaStore.js";
 import { validateMeasureData, parseMeasureData } from "../measureData.js";
 import { buildPayeePdf } from "../payeePdf.js";
 import { deleteMeasureDataForLead } from "./measure.js";
@@ -842,6 +842,7 @@ router.post("/:id/media", requireAuth("viewer"), (req, res) => {
     db.transaction((uploaded) => {
       for (const f of uploaded) insert.run(randomUUID(), row.id, f.filename, jobMediaKind(f.filename), now);
     })(files);
+    scheduleSweepSoon();
 
     res.status(201).json(forRole(req.role, rowToLead(db.prepare(`SELECT * FROM leads WHERE id = ?`).get(row.id))));
   });
@@ -856,7 +857,7 @@ router.delete("/:id/media/:mediaId", requireAuth("owner"), (req, res) => {
   db.prepare(`DELETE FROM lead_media WHERE id = ?`).run(media.id);
   res.json(forRole(req.role, rowToLead(db.prepare(`SELECT * FROM leads WHERE id = ?`).get(row.id))));
 
-  fs.unlink(path.join(JOB_MEDIA_DIR, media.filename), () => {});
+  removeMedia("job", media.filename);
 });
 
 // full replace of one photo's ruler calibration + measurement lines —
@@ -875,13 +876,12 @@ router.put("/:id/media/:mediaId/measure", requireAuth("viewer"), (req, res) => {
   res.json(forRole(req.role, rowToLead(db.prepare(`SELECT * FROM leads WHERE id = ?`).get(row.id))));
 });
 
-// sendFile handles Range requests, which iOS Safari needs to play video
+// from local disk or Google Drive — either way Range requests work, which
+// iOS Safari needs to play video
 router.get("/media/:filename", requireAuth("viewer"), (req, res) => {
   const { filename } = req.params;
   if (!SAFE_JOB_MEDIA_FILENAME.test(filename)) return res.status(400).end();
-  res.sendFile(path.join(JOB_MEDIA_DIR, filename), (err) => {
-    if (err && !res.headersSent) res.status(404).end();
-  });
+  sendMedia("job", filename, req, res);
 });
 
 // public share link for a job's instructions + photo/video references —
@@ -990,7 +990,7 @@ router.delete("/:id", requireAuth("owner"), (req, res) => {
   deleteMeasureDataForLead(row.id);
   res.status(204).end();
 
-  for (const m of media) fs.unlink(path.join(JOB_MEDIA_DIR, m.filename), () => {});
+  for (const m of media) removeMedia("job", m.filename);
 });
 
 export default router;

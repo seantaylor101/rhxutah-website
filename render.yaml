@@ -31,6 +31,12 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      # Google OAuth client for moving photos to Google Drive (Settings →
+      # Google Drive in the app). See lead-tracker/README.md.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
     disk:
       name: rhx-lead-tracker-data
       mountPath: /app/data

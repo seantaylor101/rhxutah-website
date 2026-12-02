@@ -1337,6 +1337,8 @@ function App() {
   const [profileLeadId, setProfileLeadId] = useState(null);
   const [drilldown, setDrilldown] = useState(null); // { title, range: [start, end] } | null
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  // result of the Google Drive sign-in round trip (?drive=connected|failed|…)
+  const [driveResult, setDriveResult] = useState("");
   const [settings, setSettings] = useState({
     overheadPercent: 13,
     goalMonthlyTakeHome: 0,
@@ -1758,6 +1760,19 @@ function App() {
   const openWarrantyFromCalendar = useCallback(() => {
     setWarrantyFocus({ stage: "scheduled", token: Date.now() });
     setView("warranty");
+  }, []);
+
+  // coming back from Google's consent screen — reopen Settings on the Drive
+  // section's result and tidy the URL
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("drive");
+    if (!result) return;
+    setDriveResult(result);
+    setShowSettingsModal(true);
+    params.delete("drive");
+    const rest = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (rest ? `?${rest}` : ""));
   }, []);
 
   // deep-link from a push notification tap: either this window is opened
@@ -3006,7 +3021,11 @@ function App() {
         <SettingsModal
           settings={settings}
           onSave={saveSettings}
-          onClose={() => setShowSettingsModal(false)}
+          driveResult={driveResult}
+          onClose={() => {
+            setShowSettingsModal(false);
+            setDriveResult("");
+          }}
           onOpenBackups={() => {
             setShowSettingsModal(false);
             setShowBackupsModal(true);
@@ -5576,7 +5595,141 @@ const POPUP_TOGGLES = [
   },
 ];
 
-function SettingsModal({ settings, onSave, onClose, onOpenBackups }) {
+function formatBytes(n) {
+  if (!n) return "0 MB";
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(n / 1024 ** 2))} MB`;
+}
+
+// Settings → Google Drive: photos and videos move off the app's small disk
+// into the owner's Drive (see server/src/mediaStore.js)
+function DriveSection({ driveResult }) {
+  const [status, setStatus] = useState(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+
+  const load = useCallback(() => {
+    api
+      .driveStatus()
+      .then(setStatus)
+      .catch((e) => setErr(e.message || "Couldn't load Google Drive status"));
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const syncNow = async () => {
+    setBusy(true);
+    try {
+      await api.driveSync();
+      setTimeout(load, 4000);
+    } finally {
+      setTimeout(() => setBusy(false), 4000);
+    }
+  };
+
+  const doDisconnect = async () => {
+    setBusy(true);
+    try {
+      await api.driveDisconnect();
+      setConfirmDisconnect(false);
+      load();
+    } catch (e) {
+      setErr(e.message || "Couldn't disconnect");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const small = { fontFamily: FONT_BODY, fontSize: 13, color: COLORS.muted };
+  return (
+    <div style={{ marginTop: 20, paddingTop: 20, borderTop: `1px solid ${COLORS.border}` }}>
+      <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 15, color: COLORS.ink, marginBottom: 4 }}>
+        Google Drive photo storage
+      </div>
+      <div style={{ ...small, marginBottom: 10 }}>
+        Job photos, videos and warranty photos are moved to a "Lead Hammer Photos" folder in Google Drive a minute or
+        so after they're uploaded, so the app's own storage doesn't fill up. They still show in the app like before.
+      </div>
+
+      {driveResult === "connected" && (
+        <div style={{ ...small, color: COLORS.accent, marginBottom: 8 }}>Google Drive connected.</div>
+      )}
+      {driveResult && driveResult !== "connected" && (
+        <div style={{ ...small, color: COLORS.rust, marginBottom: 8 }}>
+          Google Drive didn't connect ({driveResult}). Try again.
+        </div>
+      )}
+      {err && <div style={{ ...small, color: COLORS.rust, marginBottom: 8 }}>{err}</div>}
+
+      {!status ? (
+        !err && <div style={small}>Loading…</div>
+      ) : !status.configured ? (
+        <div style={small}>
+          Not set up on the server yet: add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render, with this as the
+          authorized redirect URI:
+          <input
+            readOnly
+            value={status.redirectUri}
+            style={{ ...modalInput, fontSize: 12, marginTop: 6 }}
+            onClick={(e) => e.target.select()}
+          />
+        </div>
+      ) : !status.connected ? (
+        <a
+          href="/api/drive/connect"
+          style={{ ...addBtn, width: "100%", justifyContent: "center", textDecoration: "none", boxSizing: "border-box" }}
+        >
+          Connect Google Drive
+        </a>
+      ) : (
+        <>
+          <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: COLORS.ink, marginBottom: 4 }}>
+            Connected{status.account ? ` as ${status.account}` : ""}
+          </div>
+          <div style={small}>
+            {status.onDrive} file{status.onDrive === 1 ? "" : "s"} in Drive ({formatBytes(status.onDriveBytes)})
+            {status.waiting ? ` · ${status.waiting} still on the app waiting to move` : " · nothing waiting"}
+          </div>
+          {status.lastError && (
+            <div style={{ ...small, color: COLORS.rust, marginTop: 6 }}>Last problem: {status.lastError}</div>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <button
+              onClick={syncNow}
+              disabled={busy}
+              style={{ ...addBtn, flex: 1, justifyContent: "center", opacity: busy ? 0.6 : 1 }}
+            >
+              {busy ? "Moving…" : "Move now"}
+            </button>
+            <button
+              onClick={() => setConfirmDisconnect(true)}
+              disabled={busy}
+              style={{ ...roleOption, flex: 1, justifyContent: "center", borderColor: COLORS.border, cursor: "pointer" }}
+            >
+              <span style={{ fontFamily: FONT_BODY, fontWeight: 600, color: COLORS.ink, fontSize: 14 }}>Disconnect</span>
+            </button>
+          </div>
+          {confirmDisconnect && (
+            <div style={{ ...small, marginTop: 10 }}>
+              Photos already moved to Drive won't show in the app until you reconnect the same Google account (they
+              stay safe in Drive).{" "}
+              <button
+                onClick={doDisconnect}
+                style={{ background: "none", border: "none", color: COLORS.rust, fontWeight: 700, cursor: "pointer", padding: 0 }}
+              >
+                Disconnect anyway
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SettingsModal({ settings, onSave, onClose, onOpenBackups, driveResult }) {
   useModalBackClose(onClose);
   useEdgeSwipeHistoryNav();
   const [draft, setDraft] = useState(String(settings.overheadPercent));
@@ -5748,6 +5901,8 @@ function SettingsModal({ settings, onSave, onClose, onOpenBackups }) {
             <div style={{ color: COLORS.rust, fontFamily: FONT_BODY, fontSize: 13, marginTop: 8 }}>{popupErr}</div>
           )}
         </div>
+
+        <DriveSection driveResult={driveResult} />
 
         <button
           onClick={onOpenBackups}
