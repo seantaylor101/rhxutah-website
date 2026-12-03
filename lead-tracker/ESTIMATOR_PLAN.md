@@ -36,8 +36,10 @@ Sean's explicit OK.**
 - Push LP SmartSide over Hardie; Hardie trim only on Hardie jobs; never
   MiraTEC, CemPlank, ColorPlus, Diamond Kote or LP ExpertFinish.
 - Insulated reflective house wrap offered as a premium upgrade.
-- Paint: one full coat applied in two passes unless the customer asks for more
-  and it's noted before signing.
+- Paint: the standard is one coat. Never write "one full coat applied in two
+  passes" or any "two passes" wording on an estimate, proposal or email.
+  More coats only if the customer asks and it's noted before signing.
+  (`oneCoatWording()` in `server/src/estimateDraft.js` enforces this on drafts.)
 - Lifetime workmanship warranty (non-transferable); paint covers missed
   coverage reported within 1 year; manufacturer defects not covered.
 

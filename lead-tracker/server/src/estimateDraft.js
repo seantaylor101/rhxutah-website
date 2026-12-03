@@ -156,6 +156,20 @@ const GROUP_FIELDS = {
   parentCostGroup: { id: {} },
 };
 
+// Paint wording rule (Sean): the standard is "one coat". Never say "one
+// full coat applied in two passes" (or any "two passes" wording) on an
+// estimate. The catalog and proposal template have been cleaned up; this
+// keeps any old wording that creeps back in off the drafts.
+export function oneCoatWording(text) {
+  if (text == null) return text;
+  const keepCase = (m, rep) => (m[0] === m[0].toUpperCase() ? rep[0].toUpperCase() + rep.slice(1) : rep);
+  return String(text)
+    .replace(/one full coat of paint,?\s*\(?applied in (?:two|2) passes\)?/gi, (m) => keepCase(m, "one coat of paint"))
+    .replace(/one full coat,?\s*\(?applied in (?:two|2) passes\)?/gi, (m) => keepCase(m, "one coat"))
+    .replace(/,?\s*\(?applied in (?:two|2) passes\)?/gi, "")
+    .replace(/one full coat/gi, (m) => keepCase(m, "one coat"));
+}
+
 export async function fetchAssembly(id) {
   const data = await pave({
     costGroup: {
@@ -190,7 +204,7 @@ export function assemblyToLineItems(
     const line = {
       _type: "costItem",
       name: i.name,
-      description: i.description ?? null,
+      description: oneCoatWording(i.description ?? null),
       quantity: i.quantityFormula ? Math.round(evalFormula(i.quantityFormula, params) * 100) / 100 : i.quantity,
       quantityFormula: i.quantityFormula ?? null,
       unitCost: i.unitCost,
@@ -221,7 +235,7 @@ export function assemblyToLineItems(
     return {
       _type: "costGroup",
       name: g.name,
-      description: g.description ?? null,
+      description: oneCoatWording(g.description ?? null),
       quantity: g.quantityFormula ? null : g.quantity ?? null,
       quantityFormula: g.quantityFormula ?? null,
       isSelected: override === undefined ? !!g.isSelected : override,
@@ -775,7 +789,7 @@ export async function draftEstimate({ lead, basics, answers, link }) {
         toPhoneNumber: e164,
         jobLocationName: job.location.name,
         jobLocationAddress: job.location.address,
-        footer: tpl.footer ?? null,
+        footer: oneCoatWording(tpl.footer ?? null),
         dueDays: tpl.dueDays ?? 30,
         requireSignature: tpl.requireSignature ?? true,
         showFinancing: tpl.showFinancing ?? true,

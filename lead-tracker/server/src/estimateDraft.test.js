@@ -11,6 +11,8 @@ import {
   evalFormula,
   mergeParameters,
   billedFootage,
+  oneCoatWording,
+  assemblyToLineItems,
 } from "./estimateDraft.js";
 import { missingTradeAnswers, cleanTradeAnswers, questionsFor, upgradesFor } from "../../shared/tradeQuestions.js";
 
@@ -511,4 +513,26 @@ test("vinyl shake is priced at the vinyl shake rate", async () => {
   assert.ok(opts.includes("vinylShake"), opts.join());
   const q = questionsFor("siding", { trades: ["siding"] }, { siding: { product: "vinyl" } }).map((x) => x.key);
   assert.ok(q.includes("shakeSF") && !q.includes("battenSF"), q.join());
+});
+
+test("paint wording: always 'one coat', never 'two passes'", () => {
+  assert.equal(
+    oneCoatWording("Our standard is one full coat of paint, applied in two passes. Additional coats are extra."),
+    "Our standard is one coat of paint. Additional coats are extra."
+  );
+  assert.equal(
+    oneCoatWording("Sherwin-Williams contractor-grade exterior paint, one full coat (applied in two passes). Paint workmanship."),
+    "Sherwin-Williams contractor-grade exterior paint, one coat. Paint workmanship."
+  );
+  assert.equal(oneCoatWording("then one full coat applied in two passes (more only if requested)"), "then one coat (more only if requested)");
+  assert.equal(oneCoatWording("One full coat applied in two passes over all new siding."), "One coat over all new siding.");
+  assert.equal(oneCoatWording(null), null);
+  const root = {
+    id: "g", name: "Paint", description: "Painted with one full coat (applied in two passes).",
+    descendentCostGroups: { nodes: [] },
+    descendentCostItems: { nodes: [{ id: "i", name: "Paint", description: "One full coat applied in two passes.", costGroup: { id: "g" }, quantity: 1, unitCost: 1, unitPrice: 2 }] },
+  };
+  const out = JSON.stringify(assemblyToLineItems(root));
+  assert.doesNotMatch(out, /pass/i);
+  assert.match(out, /one coat/i);
 });
