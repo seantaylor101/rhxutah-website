@@ -1858,7 +1858,19 @@ function App() {
 
   const moveLead = async (id, stage, date, revert, workDays) => {
     leadsVersionRef.current++;
-    setLeads((prev) => prev.map((l) => (l.id === id ? { ...l, stage } : l)));
+    setLeads((prev) =>
+      prev.map((l) => {
+        if (l.id !== id) return l;
+        // stamp completedAt optimistically on a forward move to Completed so
+        // the job lands in its sorted spot right away instead of jumping
+        // once the server responds
+        if (!revert && stage === "completed") {
+          const completedAt = date ? `${date}T00:00:00.000Z` : new Date().toISOString();
+          return { ...l, stage, completedAt };
+        }
+        return { ...l, stage };
+      })
+    );
     try {
       const updated = await api.moveLead(id, stage, date, revert, workDays);
       setLeads((prev) => prev.map((l) => (l.id === id ? updated : l)));
@@ -2247,7 +2259,16 @@ function App() {
     () =>
       (leads || [])
         .filter((l) => !l.archived && l.stage === activeStage)
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
+        .sort((a, b) => {
+          // Completed: most recently finished job on top, oldest at the
+          // bottom (ties, e.g. two jobs finished the same day, fall back to
+          // newest lead first like every other column)
+          if (activeStage === "completed") {
+            const byDone = new Date(b.completedAt || 0) - new Date(a.completedAt || 0);
+            if (byDone) return byDone;
+          }
+          return new Date(b.createdAt) - new Date(a.createdAt);
+        }),
     [leads, activeStage]
   );
 
