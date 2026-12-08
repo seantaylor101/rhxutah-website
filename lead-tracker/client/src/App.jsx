@@ -431,7 +431,7 @@ function computeMetrics(subset, overheadPercent = 13) {
   // number of days per dollar and blending them skews estimates for both
   const paceDaysByType = {};
   for (const l of paceLeads) {
-    const type = jobTypeOf(l.job);
+    const type = jobTypeOf(l);
     (paceDaysByType[type] ||= []).push(resolveWorkDays(l) / (l.revenue / 1000));
   }
   const avgDaysPerThousandByType = Object.fromEntries(

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSchedule, pickCrew, estimateJobDays, jobTypeOf, addDays, holidayName } from "./schedule.js";
+import { buildSchedule, pickCrew, estimateJobDays, jobTypeOf, workTypesOf, addDays, holidayName } from "./schedule.js";
 
 // 2026-12-07 is a Monday
 const MON = "2026-12-07";
@@ -82,7 +82,7 @@ test("unlocked jobs never start before `earliest`", () => {
 });
 
 test("pickCrew: named in-house trade, then a sub's trade, then the catch-all crew", () => {
-  const sidingOnly = { ...crew, trades: ["siding", "stucco"] };
+  const sidingOnly = { ...crew, trades: ["sidingFull", "stucco"] };
   assert.equal(pickCrew({ job: "Stucco patch" }, [sidingOnly, gutterSub]), "mine");
   assert.equal(pickCrew({ job: "Seamless gutters" }, [sidingOnly, gutterSub]), "gsub");
   // nobody does decks: falls back to in-house
@@ -105,7 +105,51 @@ test("holidays are skipped", () => {
 
 test("estimateJobDays uses an explicit number, then pace, then the default", () => {
   assert.equal(estimateJobDays({ job: "Siding", actualWorkDays: 4 }), 4);
-  assert.equal(estimateJobDays({ job: "Siding", revenue: 20000 }, { siding: { value: 0.5, sample: 3 } }), 10);
+  assert.equal(estimateJobDays({ job: "Siding", revenue: 20000 }, { sidingFull: { value: 0.5, sample: 3 } }), 10);
   assert.equal(estimateJobDays({ job: "Gutters" }), 1);
-  assert.equal(jobTypeOf("Hardie siding, Lehi"), "siding");
+  assert.equal(jobTypeOf("Hardie siding, Lehi"), "sidingFull");
+});
+
+// Sean's real setup (crew names are placeholders: the real ones live in the app)
+const myCrew = { id: "my", name: "My Crew", kind: "inhouse", workDays: [1, 2, 3, 4, 5], trades: ["gutters", "drainage", "sidingRepairVinyl"] };
+const fredy = { id: "fredy", name: "Siding sub", kind: "sub", workDays: [1, 2, 3, 4, 5], trades: ["sidingFull", "sidingRepairHardie"] };
+const painter = { id: "paint", name: "Paint sub", kind: "sub", workDays: [1, 2, 3, 4, 5], trades: ["paint"] };
+const plaster = { id: "plaster", name: "Stucco sub", kind: "sub", workDays: [1, 2, 3, 4, 5], trades: ["stucco"] };
+const realCrews = [myCrew, fredy, painter, plaster];
+const crewFor = (lead) => pickCrew(typeof lead === "string" ? { job: lead } : lead, realCrews);
+
+test("Sean's routing: gutters, guards and in-ground drains go to the in-house crew", () => {
+  assert.equal(crewFor("Seamless gutters"), "my");
+  assert.equal(crewFor("Gutter guards, Draper"), "my");
+  assert.equal(crewFor("In-ground drains"), "my");
+  assert.equal(crewFor("French drain + downspout extensions"), "my");
+});
+
+test("Sean's routing: full siding and Hardie repairs to the siding sub, vinyl/aluminum repairs in-house", () => {
+  assert.equal(crewFor("Hardie siding, Lehi"), "fredy");
+  assert.equal(crewFor("Full re-side, vinyl"), "fredy");
+  assert.equal(crewFor("Hardie repair"), "fredy");
+  assert.equal(crewFor("Vinyl siding repair"), "my");
+  assert.equal(crewFor("Aluminum siding repair - hail"), "my");
+  // from the estimate answers instead of the title
+  assert.equal(crewFor({ job: "Smith siding", estimateBasics: { trades: ["siding", "repair"], existingExterior: ["fiberCement"] } }), "fredy");
+  assert.equal(crewFor({ job: "Smith siding", estimateBasics: { trades: ["siding", "repair"], existingExterior: ["vinyl"] } }), "my");
+  assert.equal(crewFor({ job: "Smith", estimateBasics: JSON.stringify({ trades: ["siding"], existingExterior: ["vinyl"] }) }), "fredy");
+});
+
+test("Sean's routing: painting and stucco/stone/foundation plaster to their subs", () => {
+  assert.equal(crewFor("Exterior paint"), "paint");
+  assert.equal(crewFor("Painting - trim"), "paint");
+  assert.equal(crewFor("Stucco repair"), "plaster");
+  assert.equal(crewFor("Stone veneer"), "plaster");
+  assert.equal(crewFor("Foundation plaster"), "plaster");
+  assert.equal(crewFor({ job: "Jones", estimateBasics: { trades: ["stucco"] } }), "plaster");
+});
+
+test("a job nobody's set up for, or a mixed job, lands somewhere sensible", () => {
+  // no crew does lighting: the in-house crew catches it
+  assert.equal(crewFor("Permanent lighting"), "my");
+  // biggest piece of work decides: siding + gutters is a siding job
+  assert.deepEqual(workTypesOf({ job: "Hardie siding + gutters" }), ["sidingFull", "gutters"]);
+  assert.equal(crewFor("Hardie siding + gutters"), "fredy");
 });

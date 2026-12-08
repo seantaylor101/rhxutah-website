@@ -598,6 +598,8 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
 }
 
 function CrewLane({ crew, data, act, onOpenLead }) {
+  // the first in-house crew also catches any work no crew is set up for
+  const catchAll = data.crews.find((c) => c.kind === "inhouse")?.id === crew.id;
   const info = laneInfo(data, crew);
   const [openId, setOpenId] = useState(null);
   const inhouse = crew.kind === "inhouse";
@@ -611,7 +613,8 @@ function CrewLane({ crew, data, act, onOpenLead }) {
           <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 18, color: C.ink }}>{crew.name}</div>
           <div style={{ fontFamily: FONT_BODY, fontSize: 12, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: inhouse ? C.accent : C.info }}>
             {inhouse ? "In-house" : "Sub"}
-            {crew.trades.length ? ` · ${crew.trades.map((t) => JOB_TYPES.find((x) => x.key === t)?.label || "Other").join(", ")}` : inhouse ? " · everything else" : ""}
+            {crew.trades.length ? ` · ${crew.trades.map((t) => JOB_TYPES.find((x) => x.key === t)?.label || "Other").join(", ")}` : ""}
+            {catchAll ? (crew.trades.length ? " + anything unassigned" : " · everything") : ""}
           </div>
         </div>
         {crew.workDays.includes(dayOfWeek(data.today)) && (
@@ -712,7 +715,7 @@ function CrewForm({ crew, onSave, onDelete, onCancel }) {
       <div style={{ fontFamily: FONT_BODY, fontSize: 12.5, color: C.muted, marginTop: 6 }}>
         {kind === "inhouse"
           ? trades.length
-            ? "Gets these first, before any sub."
+            ? "Gets these first, before any sub. Your first in-house crew also gets any job no crew is set up for."
             : "Nothing picked: takes every job no other crew is set up for."
           : trades.length
           ? "Gets these unless your own crew is set up for them."

@@ -11,6 +11,7 @@ import {
   JOB_TYPES,
   QUEUE_STAGES,
   isDateKey,
+  LEGACY_TRADE_KEYS,
 } from "../../shared/schedule.js";
 
 // Keeps every won job's start date current: runs the shared scheduler over
@@ -34,7 +35,7 @@ export function rowToCrew(row) {
     name: row.name,
     kind: CREW_KINDS.includes(row.kind) ? row.kind : "inhouse",
     workDays: parseJsonArray(row.workDays).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6),
-    trades: parseJsonArray(row.trades).filter((t) => typeof t === "string"),
+    trades: [...new Set(parseJsonArray(row.trades).flatMap((t) => LEGACY_TRADE_KEYS[t] || [t]))].filter((t) => typeof t === "string"),
     offDays: parseJsonArray(row.offDays).filter(isDateKey),
     sortOrder: row.sortOrder,
   };
@@ -108,7 +109,7 @@ function scheduleLeads() {
 
 function pace() {
   return paceByType(
-    db.prepare(`SELECT job, revenue, startDate, completedAt, actualWorkDays FROM leads WHERE completedAt IS NOT NULL`).all()
+    db.prepare(`SELECT job, estimateBasics, revenue, startDate, completedAt, actualWorkDays FROM leads WHERE completedAt IS NOT NULL`).all()
   );
 }
 

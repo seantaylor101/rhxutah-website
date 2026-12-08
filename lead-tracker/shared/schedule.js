@@ -17,39 +17,109 @@
 // Dates are plain "YYYY-MM-DD" strings throughout, same as leads.startDate.
 // Pure functions only: the server persists the result, the client draws it.
 
-// job description -> job type, first match wins. "job" is free text
-// ("Gutters, Lehi"), so this is a substring match.
+// ── what kind of work a job is ────────────────────────────────────────
+// These are the units crews are assigned by, matching how the work is
+// actually split between crews: e.g. a full re-side and a Hardie repair
+// go to one sub, a vinyl/aluminum repair to the in-house crew.
 export const JOB_TYPES = [
-  { key: "gutters", label: "Gutters", match: /gutter/i },
-  { key: "siding", label: "Siding", match: /siding|hardie/i },
-  { key: "stucco", label: "Stucco", match: /stucco/i },
-  { key: "drainage", label: "Drainage", match: /drain/i },
-  { key: "lighting", label: "Lighting", match: /\blight/i },
-  { key: "roof", label: "Roofing", match: /roof/i },
-  { key: "deck", label: "Decks", match: /\bdeck/i },
-  { key: "windows", label: "Windows", match: /window/i },
-  { key: "paint", label: "Paint", match: /paint/i },
+  { key: "gutters", label: "Gutters & gutter guards" },
+  { key: "drainage", label: "In-ground drains" },
+  { key: "sidingFull", label: "Full siding jobs" },
+  { key: "sidingRepairVinyl", label: "Siding repair: vinyl / aluminum" },
+  { key: "sidingRepairHardie", label: "Siding repair: Hardie" },
+  { key: "sidingRepair", label: "Siding repair: wood / LP / other" },
+  { key: "stucco", label: "Stucco, stone & foundation plaster" },
+  { key: "paint", label: "Painting" },
+  { key: "soffitFascia", label: "Soffit & fascia" },
+  { key: "lighting", label: "Permanent lighting" },
+  { key: "roof", label: "Roofing" },
+  { key: "deck", label: "Decks" },
+  { key: "windows", label: "Windows" },
 ];
 
-export function jobTypeOf(jobText) {
-  const rule = JOB_TYPES.find((r) => r.match.test(jobText || ""));
-  return rule ? rule.key : "other";
+// older crew rows saved before siding was split into full vs repair
+export const LEGACY_TRADE_KEYS = {
+  siding: ["sidingFull", "sidingRepairVinyl", "sidingRepairHardie", "sidingRepair"],
+};
+
+// when one job covers several kinds of work it still sits in one crew's
+// line: the biggest piece of work decides which (longest first)
+const MAIN_WORK_ORDER = ["sidingFull", "stucco", "paint", "deck", "sidingRepairHardie", "sidingRepairVinyl", "sidingRepair", "drainage", "roof", "windows", "soffitFascia", "gutters", "lighting"];
+
+const TEXT_RULES = [
+  { key: "siding", match: /siding|hardie|fiber ?cement|vinyl|alumin|lp smart|smartside/i },
+  { key: "stucco", match: /stucco|stone|plaster|parge|eifs/i },
+  { key: "paint", match: /paint/i },
+  { key: "drainage", match: /drain|sump/i },
+  { key: "gutters", match: /gutter/i },
+  { key: "soffitFascia", match: /soffit|fascia/i },
+  { key: "lighting", match: /\blight/i },
+  { key: "roof", match: /roof/i },
+  { key: "deck", match: /\bdeck/i },
+  { key: "windows", match: /window/i },
+];
+const BASICS_TRADE = { siding: "siding", gutters: "gutters", soffitFascia: "soffitFascia", stucco: "stucco", painting: "paint", drainage: "drainage", lighting: "lighting" };
+const REPAIR_TEXT = /repair|patch|fix|replace (a |one |some |damaged )|storm|hail|wind damage/i;
+
+function basicsOf(lead) {
+  let b = lead && lead.estimateBasics;
+  if (typeof b === "string") {
+    try {
+      b = JSON.parse(b);
+    } catch {
+      b = null;
+    }
+  }
+  return b && typeof b === "object" ? b : {};
 }
 
-// starting-assumption workday counts by job type, used only until a type has
-// at least 2 completed jobs of its own to pace off of. Siding's number is
-// Sean's own stated pace (a full re-side runs about a week to a week and a
-// half); the rest are ballpark single-crew durations.
+// Every kind of work in this job. Uses the estimate's "Work needed" and
+// "Existing exterior" answers when they're filled in, and the job title
+// ("Hardie repair, Lehi") either way.
+export function workTypesOf(lead) {
+  const text = typeof lead === "string" ? lead : `${lead?.job || ""}`;
+  const basics = typeof lead === "string" ? {} : basicsOf(lead);
+  const trades = new Set((basics.trades || []).map((t) => BASICS_TRADE[t]).filter(Boolean));
+  for (const r of TEXT_RULES) if (r.match.test(text)) trades.add(r.key);
+
+  const repair = (basics.trades || []).includes("repair") || REPAIR_TEXT.test(text);
+  if (trades.has("siding")) {
+    trades.delete("siding");
+    if (!repair) trades.add("sidingFull");
+    else {
+      const ext = new Set(basics.existingExterior || []);
+      if (ext.has("fiberCement") || /hardie|fiber ?cement/i.test(text)) trades.add("sidingRepairHardie");
+      else if (ext.has("vinyl") || ext.has("aluminum") || /vinyl|alumin/i.test(text)) trades.add("sidingRepairVinyl");
+      else trades.add("sidingRepair");
+    }
+  }
+  const list = MAIN_WORK_ORDER.filter((k) => trades.has(k));
+  return list.length ? list : ["other"];
+}
+
+// the one work type that decides the crew (and the duration estimate)
+export function jobTypeOf(lead) {
+  return workTypesOf(lead)[0];
+}
+
+// starting-assumption workday counts by work type, used only until a type
+// has at least 2 completed jobs of its own to pace off of. A full re-side
+// is Sean's own stated pace (about a week to a week and a half); the rest
+// are ballpark single-crew durations.
 export const DEFAULT_DAYS_BY_TYPE = {
   gutters: 1,
-  siding: 7,
-  stucco: 4,
   drainage: 2,
+  sidingFull: 7,
+  sidingRepairVinyl: 1,
+  sidingRepairHardie: 2,
+  sidingRepair: 2,
+  stucco: 4,
+  paint: 3,
+  soffitFascia: 2,
   lighting: 1,
   roof: 2,
   deck: 5,
   windows: 2,
-  paint: 3,
   other: 3,
 };
 
@@ -86,7 +156,7 @@ export function paceByType(leads) {
     if (!l.completedAt || !l.startDate || !(l.revenue > 0)) continue;
     const days = resolveWorkDays(l);
     if (days == null) continue;
-    (byType[jobTypeOf(l.job)] ||= []).push(days / (l.revenue / 1000));
+    (byType[jobTypeOf(l)] ||= []).push(days / (l.revenue / 1000));
   }
   return Object.fromEntries(
     Object.entries(byType).map(([type, arr]) => [type, { value: arr.reduce((s, n) => s + n, 0) / arr.length, sample: arr.length }])
@@ -98,7 +168,7 @@ export function paceByType(leads) {
 // finished jobs of it), else the flat default
 export function estimateJobDays(lead, pace = {}) {
   if (lead.actualWorkDays != null && lead.actualWorkDays > 0) return lead.actualWorkDays;
-  const type = jobTypeOf(lead.job);
+  const type = jobTypeOf(lead);
   const stats = pace[type];
   const revenue = lead.revenue || 0;
   if (stats && stats.sample >= 2 && revenue > 0) return Math.max(1, Math.round(stats.value * (revenue / 1000)));
@@ -315,7 +385,7 @@ function leadOf(leads, id) {
 // Ties go to whichever crew is free soonest.
 export function pickCrew(lead, crews, lanes = {}) {
   if (!crews.length) return null;
-  const type = jobTypeOf(lead.job);
+  const type = jobTypeOf(lead);
   const freeSoonest = (list) =>
     [...list].sort((a, b) => {
       const fa = lanes[a.id]?.bookedThrough || "";
