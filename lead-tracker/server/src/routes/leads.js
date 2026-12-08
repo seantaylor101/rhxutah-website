@@ -29,7 +29,7 @@ import { sendMedia, removeMedia, scheduleSweepSoon } from "../mediaStore.js";
 import { validateMeasureData, parseMeasureData } from "../measureData.js";
 import { buildPayeePdf } from "../payeePdf.js";
 import { deleteMeasureDataForLead } from "./measure.js";
-import { safeReschedule, nextQueuePos } from "../scheduleService.js";
+import { safeReschedule, nextQueuePos, resetPieces, confirmLead, startFirstPiece, pinLeadStart, pieceSummaries } from "../scheduleService.js";
 
 const router = Router();
 
@@ -69,10 +69,11 @@ const VALID_MANAGERS = new Set(["Sean", "Dave"]);
 // hands the job back to the scheduler. Re-sending the same date (the
 // work-days estimate does that) changes nothing.
 function lockIfDateChanged(row, updates) {
-  if (!("startDate" in updates)) return;
+  if (!("startDate" in updates)) return false;
   updates.startDate = updates.startDate || null;
-  if (updates.startDate === (row.startDate || null)) return;
+  if (updates.startDate === (row.startDate || null)) return false;
   updates.scheduleLocked = updates.startDate ? 1 : 0;
+  return true;
 }
 
 // the insurance stage's checklist, in order — checking "jobWon" moves the
@@ -136,7 +137,7 @@ function rowToLead(row) {
       followUps = [];
     }
   }
-  return { ...row, archived: !!row.archived, insurance: !!row.insurance, insuranceChecklist: parseInsuranceChecklist(row.insuranceChecklist), scopeOfWork, followUps, jobDetails: parseJobDetails(row.jobDetails), estimateBasics: parseEstimateBasics(row.estimateBasics), jobtread: parseJobtreadLink(row.jobtread), tradeAnswers: parseTradeAnswers(row.tradeAnswers), media: mediaFor(row.id), shareToken: shareTokenFor(row.id), payees: parsePayees(row.payees), reportTags: parseReportTags(row.reportTags) };
+  return { ...row, archived: !!row.archived, insurance: !!row.insurance, insuranceChecklist: parseInsuranceChecklist(row.insuranceChecklist), scopeOfWork, followUps, jobDetails: parseJobDetails(row.jobDetails), estimateBasics: parseEstimateBasics(row.estimateBasics), jobtread: parseJobtreadLink(row.jobtread), tradeAnswers: parseTradeAnswers(row.tradeAnswers), media: mediaFor(row.id), shareToken: shareTokenFor(row.id), payees: parsePayees(row.payees), reportTags: parseReportTags(row.reportTags), pieces: pieceSummaries(row.id) };
 }
 
 // shared by the authenticated create route and the public website-intake route
@@ -320,6 +321,7 @@ router.post("/:id/move", requireAuth("viewer"), (req, res) => {
     patch.crewLocked = 0;
     patch.queuePos = nextQueuePos();
     patch.scheduleLocked = row.startDate ? 1 : 0;
+    resetPieces(row.id);
   } else if (stage === "scheduled") {
     patch.scheduledAt = ts;
     patch.paidAt = null;
@@ -378,7 +380,11 @@ router.post("/:id/move", requireAuth("viewer"), (req, res) => {
     ...patch,
     id: row.id,
   });
-  safeReschedule();
+  // Scheduled = the customer's been told: every crew visit keeps its date.
+  // In Progress = a crew's on site: the first visit has started.
+  if (!revert && stage === "scheduled") confirmLead(row.id);
+  else if (!revert && stage === "progress") startFirstPiece(row.id, patch.startDate || row.startDate || localDateKey());
+  else safeReschedule();
 
   res.json(forRole(req.role, rowToLead(db.prepare(`SELECT * FROM leads WHERE id = ?`).get(row.id))));
 
@@ -444,14 +450,16 @@ router.patch("/:id", requireAuth("owner"), (req, res) => {
     if (!parsed.ok) return res.status(400).json({ error: "actualWorkDays must be a positive number" });
     updates.actualWorkDays = parsed.value;
   }
-  lockIfDateChanged(row, updates);
+  const datePicked = lockIfDateChanged(row, updates);
 
   const fields = Object.keys(updates);
   db.prepare(`UPDATE leads SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({
     ...updates,
     id: row.id,
   });
-  safeReschedule();
+  // a date typed on the job pins its first crew visit
+  if (datePicked && AT_OR_AFTER_WON.has(row.stage)) pinLeadStart(row.id, updates.startDate);
+  else safeReschedule();
 
   // the "Lead won!" push only fires once Dave is actually tagged as the
   // manager on a job that's still sitting at "won" (not, say, a manager
@@ -508,14 +516,16 @@ router.patch("/:id/start-date", requireAuth("viewer"), (req, res) => {
     if (!parsed.ok) return res.status(400).json({ error: "actualWorkDays must be a positive number" });
     updates.actualWorkDays = parsed.value;
   }
-  lockIfDateChanged(row, updates);
+  const datePicked = lockIfDateChanged(row, updates);
 
   const fields = Object.keys(updates);
   db.prepare(`UPDATE leads SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({
     ...updates,
     id: row.id,
   });
-  safeReschedule();
+  // a date typed on the job pins its first crew visit
+  if (datePicked && AT_OR_AFTER_WON.has(row.stage)) pinLeadStart(row.id, updates.startDate);
+  else safeReschedule();
   res.json(forRole(req.role, rowToLead(db.prepare(`SELECT * FROM leads WHERE id = ?`).get(row.id))));
 });
 
@@ -797,6 +807,7 @@ router.patch("/:id/insurance-checklist", requireAuth("owner"), (req, res) => {
     patch.crewLocked = 0;
     patch.queuePos = nextQueuePos();
     patch.scheduleLocked = row.startDate ? 1 : 0;
+    resetPieces(row.id);
   }
 
   const fields = Object.keys(patch);
@@ -1022,6 +1033,7 @@ router.delete("/:id", requireAuth("owner"), (req, res) => {
   db.prepare(`DELETE FROM lead_media WHERE leadId = ?`).run(row.id);
   db.prepare(`DELETE FROM lead_shares WHERE leadId = ?`).run(row.id);
   db.prepare(`DELETE FROM leads WHERE id = ?`).run(row.id);
+  resetPieces(row.id);
   deleteMeasureDataForLead(row.id);
   safeReschedule();
   res.status(204).end();

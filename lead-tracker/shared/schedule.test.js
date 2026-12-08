@@ -1,6 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSchedule, pickCrew, estimateJobDays, jobTypeOf, workTypesOf, addDays, holidayName } from "./schedule.js";
+import { buildSchedule as build, pickCrew, estimateJobDays, jobTypeOf, workTypesOf, addDays, holidayName, planPieces, crewForType } from "./schedule.js";
+
+// single-piece jobs: each lead is its own one piece (same id)
+function buildSchedule({ leads, ...rest }) {
+  const pieces = leads.map((l) => ({
+    id: l.id,
+    leadId: l.id,
+    types: workTypesOf(l),
+    crewId: l.crewId,
+    queuePos: l.queuePos,
+    startDate: l.startDate,
+    locked: l.scheduleLocked,
+    days: null,
+    startedAt: l.stage === "progress" ? "x" : null,
+  }));
+  return build({ leads, pieces, ...rest });
+}
 
 // 2026-12-07 is a Monday
 const MON = "2026-12-07";
@@ -152,4 +168,71 @@ test("a job nobody's set up for, or a mixed job, lands somewhere sensible", () =
   // biggest piece of work decides: siding + gutters is a siding job
   assert.deepEqual(workTypesOf({ job: "Hardie siding + gutters" }), ["sidingFull", "gutters"]);
   assert.equal(crewFor("Hardie siding + gutters"), "fredy");
+});
+
+// ── combo jobs ────────────────────────────────────────────────────────
+const crewOfReal = (t) => crewForType(t, realCrews);
+const plan = (job) => planPieces(workTypesOf({ job }), crewOfReal).map((p) => `${p.crewId}:${p.types.join("+")}`);
+
+test("combo jobs split into one visit per crew, in house order", () => {
+  assert.deepEqual(plan("Hardie siding + gutters"), ["fredy:sidingFull", "my:gutters"]);
+  assert.deepEqual(plan("Stucco repair, paint, gutters"), ["plaster:stucco", "paint:paint", "my:gutters"]);
+  // same crew, nobody in between: one trip
+  assert.deepEqual(plan("Gutters + in-ground drains"), ["my:gutters+drainage"]);
+  assert.deepEqual(plan("Vinyl siding repair and new gutters"), ["my:sidingRepairVinyl+gutters"]);
+  // same crew but the painter has to go in between: two trips
+  assert.deepEqual(plan("Vinyl siding repair, paint, gutters"), ["my:sidingRepairVinyl", "paint:paint", "my:gutters"]);
+  // drains don't wait on anything: they join a visit that can happen right
+  // away, but don't wait around with gutters that are waiting on siding
+  assert.deepEqual(plan("Vinyl repair, gutters, french drain"), ["my:sidingRepairVinyl+gutters+drainage"]);
+  assert.deepEqual(plan("Hardie siding, gutters, french drain"), ["fredy:sidingFull", "my:gutters", "my:drainage"]);
+});
+
+test("a combo's later piece waits for the earlier one, in another crew's line", () => {
+  const lead = { id: "L", stage: "won", job: "Hardie siding + gutters" };
+  const pieces = [
+    { id: "a", leadId: "L", types: ["sidingFull"], crewId: "fredy", queuePos: 1 },
+    { id: "b", leadId: "L", types: ["gutters"], crewId: "my", queuePos: 1 },
+  ];
+  const { slots } = build({ crews: realCrews, leads: [lead], pieces, today: MON });
+  assert.equal(slots.a.start, MON);
+  assert.equal(slots.a.end, "2026-12-15"); // 7 days
+  assert.equal(slots.b.start, "2026-12-16"); // the day after siding wraps
+  assert.deepEqual(slots.b.preds, ["a"]);
+});
+
+test("the in-house crew fills the wait with other work", () => {
+  const combo = { id: "L", stage: "won", job: "Hardie siding + gutters" };
+  const other = { id: "M", stage: "won", job: "Gutters" };
+  const pieces = [
+    { id: "a", leadId: "L", types: ["sidingFull"], crewId: "fredy", queuePos: 1 },
+    { id: "b", leadId: "L", types: ["gutters"], crewId: "my", queuePos: 1 },
+    { id: "c", leadId: "M", types: ["gutters"], crewId: "my", queuePos: 2 },
+  ];
+  const { slots } = build({ crews: realCrews, leads: [combo, other], pieces, today: MON });
+  // M is later in line but the crew would otherwise sit idle waiting on siding
+  assert.equal(slots.c.start, MON);
+  assert.equal(slots.b.start, "2026-12-16");
+});
+
+test("a locked piece booked before the work it waits on is flagged", () => {
+  const lead = { id: "L", stage: "scheduled", job: "Hardie siding + gutters" };
+  const pieces = [
+    { id: "a", leadId: "L", types: ["sidingFull"], crewId: "fredy", queuePos: 1 },
+    { id: "b", leadId: "L", types: ["gutters"], crewId: "my", queuePos: 1, locked: 1, startDate: "2026-12-09" },
+  ];
+  const { slots } = build({ crews: realCrews, leads: [lead], pieces, today: MON });
+  assert.equal(slots.b.orderProblem, "a");
+});
+
+test("finished pieces drop out; the rest of the job keeps its place", () => {
+  const lead = { id: "L", stage: "progress", job: "Hardie siding + gutters" };
+  const pieces = [
+    { id: "a", leadId: "L", types: ["sidingFull"], crewId: "fredy", queuePos: 1, startedAt: "x", doneAt: "y", startDate: "2026-11-30" },
+    { id: "b", leadId: "L", types: ["gutters"], crewId: "my", queuePos: 1 },
+  ];
+  const { slots, crews } = build({ crews: realCrews, leads: [lead], pieces, today: MON });
+  assert.equal(slots.a, undefined);
+  assert.equal(slots.b.start, MON);
+  assert.equal(crews.fredy.order.length, 0);
 });

@@ -168,10 +168,12 @@ export const api = {
   deleteCrew: (id) => request(`/schedule/crews/${id}`, { method: "DELETE" }),
   setCrewDayOff: (id, date, off) =>
     request(`/schedule/crews/${id}/off-days`, { method: "POST", body: JSON.stringify({ date, off }) }),
-  moveScheduleJob: (id, direction) =>
-    request(`/schedule/jobs/${id}/move`, { method: "POST", body: JSON.stringify({ direction }) }),
-  editScheduleJob: (id, patch) => request(`/schedule/jobs/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
-  markJobStarted: (id) => request(`/schedule/jobs/${id}/started`, { method: "POST" }),
+  movePiece: (id, direction) =>
+    request(`/schedule/pieces/${id}/move`, { method: "POST", body: JSON.stringify({ direction }) }),
+  editPiece: (id, patch) => request(`/schedule/pieces/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  pieceStarted: (id) => request(`/schedule/pieces/${id}/started`, { method: "POST" }),
+  pieceDone: (id) => request(`/schedule/pieces/${id}/done`, { method: "POST" }),
+  confirmJob: (leadId) => request(`/schedule/jobs/${leadId}/confirm`, { method: "POST" }),
   listActivityFeed: () => request("/activity/feed"),
   listContacts: () => request("/contacts"),
   deleteContact: (id) => request(`/contacts/${id}`, { method: "DELETE" }),

@@ -1297,9 +1297,15 @@ function App() {
     api
       .getSchedule()
       .then((d) => {
-        const job = d.jobs.find((j) => j.leadId === id);
-        const crew = job && d.crews.find((c) => c.id === job.crewId);
-        if (job && crew) setPlacedToast({ id, name: job.name, crew: crew.name, position: job.position, start: job.start, today: d.today });
+        const visits = d.jobs.filter((j) => j.leadId === id).sort((a, b) => a.start.localeCompare(b.start));
+        if (!visits.length) return;
+        const crewName = (cid) => d.crews.find((c) => c.id === cid)?.name || "";
+        setPlacedToast({
+          id,
+          name: visits[0].name,
+          today: d.today,
+          visits: visits.map((v) => ({ label: v.label, crew: crewName(v.crewId), position: v.position, start: v.start })),
+        });
       })
       .catch(() => {});
   };
@@ -2926,11 +2932,13 @@ function App() {
         <div style={placedToastStyle} role="status">
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 15 }}>
-              ✓ {placedToast.name} is #{placedToast.position} in line
+              ✓ {placedToast.name} is on the schedule
             </div>
-            <div style={{ fontFamily: FONT_UTIL, fontSize: 13, opacity: 0.85, marginTop: 2 }}>
-              {placedToast.crew} · starts {relDay(placedToast.start, placedToast.today)} (projected)
-            </div>
+            {placedToast.visits.map((v, i) => (
+              <div key={i} style={{ fontFamily: FONT_UTIL, fontSize: 13, opacity: 0.9, marginTop: 2 }}>
+                {placedToast.visits.length > 1 ? `${v.label}: ` : ""}#{v.position} for {v.crew} · {relDay(v.start, placedToast.today)}
+              </div>
+            ))}
           </div>
           <button
             onClick={() => {
@@ -4926,11 +4934,21 @@ function CalendarView({ leads, allMetrics, role, warrantyRequests, onOpenLead, o
         if (calFilter === "pm") return l.manager === "Dave";
         return true;
       })
-      .map((l) => {
+      .flatMap((l) => {
+        // a combo job still on the schedule draws one bar per crew visit,
+        // labeled with what that visit is ("Adams · Gutters")
+        const visits = (l.pieces || []).filter((p) => p.startDate && p.endDate);
+        if (visits.length > 1 && ["won", "scheduled", "progress"].includes(l.stage)) {
+          return visits.map((p) => ({
+            lead: { ...l, name: `${l.name} · ${p.label}` },
+            start: p.startDate,
+            end: p.endDate,
+            projected: !p.started && !p.done,
+          }));
+        }
         const span = projectedJobSpan(l, allMetrics);
-        return span ? { lead: l, ...span } : null;
-      })
-      .filter(Boolean);
+        return span ? [{ lead: l, ...span }] : [];
+      });
 
     // scheduled warranty repairs — shown regardless of the All/My/PM's Jobs
     // filter, since a warranty request has no manager to filter by, and
@@ -5135,7 +5153,7 @@ function CalendarView({ leads, allMetrics, role, warrantyRequests, onOpenLead, o
                 const width = ((endCol - startCol + 1) / 7) * 100;
                 return (
                   <button
-                    key={`${job.lead.id}-${weekStart}`}
+                    key={`${job.lead.id}-${job.start}-${weekStart}`}
                     onClick={() => (job.kind === "warranty" ? onOpenWarranty() : onOpenLead(job.lead.id))}
                     title={`${job.lead.name}${job.lead.job ? " — " + job.lead.job : ""} · ${fmtDate(job.start)}–${fmtDate(
                       job.end
@@ -8472,6 +8490,23 @@ function LeadTicket({
                 </button>
               </>
             )}
+          </div>
+        )}
+
+        {/* a combo job's crew visits (siding by the sub, then gutters by the
+            in-house crew…), each with its own date — see the Schedule screen */}
+        {(lead.pieces || []).length > 1 && ["won", "scheduled", "progress"].includes(lead.stage) && (
+          <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 2 }}>
+            {lead.pieces.map((p) => (
+              <div key={p.id} style={{ fontFamily: FONT_UTIL, fontSize: 12.5, color: p.done ? COLORS.muted : "#4A463D" }}>
+                <span style={{ fontWeight: 700 }}>{p.label}</span> · {p.crewName}
+                {" · "}
+                {p.done ? "✓ done" : p.started ? "on site" : p.startDate ? fmtDate(p.startDate) : "—"}
+                {!p.done && !p.started && p.startDate && (
+                  <span style={{ color: p.locked ? COLORS.scheduled : COLORS.muted, fontWeight: 700 }}>{p.locked ? " · locked" : " · auto"}</span>
+                )}
+              </div>
+            ))}
           </div>
         )}
 

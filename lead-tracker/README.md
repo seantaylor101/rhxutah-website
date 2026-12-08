@@ -288,6 +288,14 @@ Every won job lines up automatically; nobody has to schedule it. Logic lives in
 - **Crews** (`crews` table): each is `inhouse` or `sub`, with its own work days, days off and
   trades. Each crew is its own lane, so a sub's schedule never moves the in-house crew's.
   Created with one default in-house crew, "My Crew" (Mon–Fri, takes everything).
+- **Combo jobs → crew visits** (`job_pieces` table): a job's work types (from the estimate's Work
+  needed / Existing exterior answers, else the job title) are split into one visit per crew. Visits
+  follow the order work happens on a house: walls (siding, stucco/stone/plaster…) → paint → gutters
+  → lighting; drains wait on nothing. A crew's work is one visit unless another crew has to go in
+  between. Each visit waits in its own crew's line, and can't start until the visits before it
+  finish. Started / Done is per visit; the job moves to In Progress on its first start and to
+  Completed when its last visit is done. Visits a person touched (date, crew, day count, started)
+  are kept; the rest are regrouped on every reschedule, so editing the job or adding a sub re-sorts.
 - **Who gets a job:** an in-house crew that lists the trade → a sub that lists it → an in-house
   crew with no trades picked (the catch-all). Ties go to whoever's free soonest. Adding or editing a
   crew re-picks for jobs the system placed itself; a crew picked by hand (`crewLocked`) stays.

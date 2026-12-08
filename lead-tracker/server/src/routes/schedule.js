@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { db } from "../db.js";
 import { requireAuth } from "../middleware/requireAuth.js";
-import { logMove } from "../activityLog.js";
 import { localDateKey } from "../businessTime.js";
+import { sendDueReportReminders } from "../reportReminders.js";
+import { logMove } from "../activityLog.js";
 import {
   rescheduleAll,
   buildNeeds,
@@ -10,33 +11,43 @@ import {
   cleanCrewInput,
   createCrew,
   setCrewOffDays,
-  releaseAutoCrews,
+  confirmLead,
+  getPiece,
+  markPieceStarted,
+  markPieceDone,
 } from "../scheduleService.js";
-import { isDateKey, QUEUE_STAGES, estimateJobDays } from "../../../shared/schedule.js";
+import { isDateKey, workLabel } from "../../../shared/schedule.js";
 
 // The Schedule screen: every crew's line, the next couple of weeks day by
-// day, and the short "Needs you" list. Owner and PM (viewer) can both work
-// the schedule (reorder, confirm, rain days, started); adding and editing
-// crews is owner-only.
+// day, and the short "Needs you" list. Each entry in a line is one crew
+// visit ("piece") of a job; a combo job has one per crew. Owner and PM can
+// both work the schedule (reorder, confirm, rain days, started, done);
+// adding and editing crews is owner-only.
 const router = Router();
 
 function snapshot(role = "owner") {
   const s = rescheduleAll();
-  const byId = Object.fromEntries(s.leads.map((l) => [l.id, l]));
+  const leadById = Object.fromEntries(s.leads.map((l) => [l.id, l]));
+  const pieceById = Object.fromEntries(s.pieces.map((p) => [p.id, p]));
   const jobs = Object.values(s.slots)
-    .filter((slot) => byId[slot.leadId])
+    .filter((slot) => leadById[slot.leadId])
     .map((slot) => {
-      const l = byId[slot.leadId];
+      const l = leadById[slot.leadId];
+      const piece = pieceById[slot.pieceId];
+      const siblings = s.pieces
+        .filter((p) => p.leadId === l.id && p.id !== slot.pieceId)
+        .map((p) => ({ pieceId: p.id, crewId: p.crewId, label: workLabel(p.types), start: s.slots[p.id]?.start || p.startDate, end: s.slots[p.id]?.end || p.endDate, done: !!p.doneAt, started: !!p.startedAt }));
       return {
         ...slot,
+        stage: l.stage,
         name: l.name,
         job: l.job || "",
         phone: l.phone || "",
         address: l.address || "",
         manager: l.manager || null,
-        estimateDays: estimateJobDays(l),
-        daysSetByHand: l.actualWorkDays != null,
-        queuePos: l.queuePos,
+        daysSetByHand: piece.days != null,
+        queuePos: piece.queuePos,
+        siblings,
       };
     });
   return {
@@ -44,7 +55,7 @@ function snapshot(role = "owner") {
     earliest: s.earliest,
     crews: s.crewList.map((c) => ({ ...c, lane: s.lanes[c.id] })),
     jobs,
-    needs: buildNeeds({ crewList: s.crewList, leads: s.leads, slots: s.slots, lanes: s.lanes, today: s.today, role }),
+    needs: buildNeeds({ crewList: s.crewList, leads: s.leads, pieces: s.pieces, slots: s.slots, lanes: s.lanes, today: s.today, role }),
   };
 }
 
@@ -58,7 +69,6 @@ router.post("/crews", requireAuth("owner"), (req, res) => {
   const result = cleanCrewInput(req.body || {});
   if (!result.ok) return res.status(400).json({ error: result.error });
   createCrew(result.value);
-  releaseAutoCrews();
   res.json(snapshot(req.role));
 });
 
@@ -71,7 +81,6 @@ router.patch("/crews/:id", requireAuth("owner"), (req, res) => {
   if (fields.length) {
     db.prepare(`UPDATE crews SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({ ...result.value, id: row.id });
   }
-  if ("trades" in result.value || "kind" in result.value) releaseAutoCrews();
   res.json(snapshot(req.role));
 });
 
@@ -83,7 +92,6 @@ router.delete("/crews/:id", requireAuth("owner"), (req, res) => {
   if (crew.kind === "inhouse" && crews.filter((c) => c.kind === "inhouse").length === 1) {
     return res.status(400).json({ error: "Keep at least one in-house crew" });
   }
-  db.prepare(`UPDATE leads SET crewId = NULL, crewLocked = 0 WHERE crewId = ?`).run(crew.id);
   db.prepare(`DELETE FROM crews WHERE id = ?`).run(crew.id);
   res.json(snapshot(req.role));
 });
@@ -101,50 +109,48 @@ router.post("/crews/:id/off-days", requireAuth("viewer"), (req, res) => {
   res.json(snapshot(req.role));
 });
 
-// ── jobs in line ──────────────────────────────────────────────────────
+// ── jobs and their crew visits ────────────────────────────────────────
 
-function queueJobOr404(id, res) {
-  const row = db.prepare(`SELECT * FROM leads WHERE id = ? AND archived = 0`).get(id);
-  if (!row || !["won", "scheduled", "progress"].includes(row.stage)) {
+function pieceOr404(id, res) {
+  const piece = getPiece(id);
+  const lead = piece && db.prepare(`SELECT * FROM leads WHERE id = ? AND archived = 0`).get(piece.leadId);
+  if (!piece || !lead || !["won", "scheduled", "progress"].includes(lead.stage)) {
     res.status(404).json({ error: "That job isn't on the schedule" });
     return null;
   }
-  return row;
+  return { piece, lead };
 }
 
-// move a job up or down its crew's line, or to the front of it.
-// { direction: "up" | "down" | "front" }. Locked jobs and jobs already on
-// site have fixed dates, so they're skipped over: "up" swaps with the
-// nearest movable job ahead of it.
-router.post("/jobs/:id/move", requireAuth("viewer"), (req, res) => {
-  const row = queueJobOr404(req.params.id, res);
-  if (!row) return;
-  if (row.stage === "progress") return res.status(400).json({ error: "That job's already started" });
-  if (row.scheduleLocked) return res.status(400).json({ error: "That date's locked. Unlock it first to move it." });
+// move a visit up or down its crew's line, or to the front of it.
+// { direction: "up" | "down" | "front" }. Locked and started visits have
+// fixed dates, so they're skipped over.
+router.post("/pieces/:id/move", requireAuth("viewer"), (req, res) => {
+  const found = pieceOr404(req.params.id, res);
+  if (!found) return;
+  const { piece } = found;
+  if (piece.startedAt) return res.status(400).json({ error: "That crew's already started" });
+  if (piece.locked) return res.status(400).json({ error: "That date's locked. Unlock it first to move it." });
   const { direction } = req.body || {};
   if (!["up", "down", "front"].includes(direction)) return res.status(400).json({ error: "direction must be up, down or front" });
 
   const s = rescheduleAll();
-  const byId = Object.fromEntries(s.leads.map((l) => [l.id, l]));
-  const movable = s.lanes[row.crewId].order.filter((id) => {
-    const l = byId[id];
-    return l && QUEUE_STAGES.has(l.stage) && !l.scheduleLocked;
-  });
-  const i = movable.indexOf(row.id);
-  const setPos = db.prepare(`UPDATE leads SET queuePos = ? WHERE id = ?`);
+  const byId = Object.fromEntries(s.pieces.map((p) => [p.id, p]));
+  const movable = s.lanes[piece.crewId].order.filter((id) => byId[id] && !byId[id].locked && !byId[id].startedAt);
+  const i = movable.indexOf(piece.id);
+  const setPos = db.prepare(`UPDATE job_pieces SET queuePos = ? WHERE id = ?`);
 
   if (direction === "front") {
-    const min = Math.min(...movable.map((id) => byId[id].queuePos ?? 0));
-    setPos.run(min - 1, row.id);
+    setPos.run(Math.min(...movable.map((id) => byId[id].queuePos ?? 0)) - 1, piece.id);
   } else {
     const j = direction === "up" ? i - 1 : i + 1;
     if (i >= 0 && j >= 0 && j < movable.length) {
       const a = byId[movable[i]];
       const b = byId[movable[j]];
-      // queuePos can tie on old data; nudge so the swap always changes order
       const pa = a.queuePos ?? 0;
       const pb = b.queuePos ?? 0;
       db.transaction(() => {
+        // queuePos can tie (pieces of one job share it); nudge so the swap
+        // always changes the order
         setPos.run(pa === pb ? pb + (direction === "up" ? -0.5 : 0.5) : pb, a.id);
         setPos.run(pa, b.id);
       })();
@@ -153,18 +159,17 @@ router.post("/jobs/:id/move", requireAuth("viewer"), (req, res) => {
   res.json(snapshot(req.role));
 });
 
-// { crewId?, locked?, startDate?, days? }
+// { crewId?, locked?, startDate?, days? } for one visit
 //   crewId:    hand it to another crew (keeps its place in line)
-//   locked:    true = "customer's been told": pins today's projected date
-//              and moves a Won job to Scheduled. false = let it flow again.
+//   locked:    true pins the date it has now; false lets it flow again
 //   startDate: a hand-picked date (locks it)
-//   days:      how many work days it'll take (empty = back to the estimate)
-router.patch("/jobs/:id", requireAuth("viewer"), (req, res) => {
-  const row = queueJobOr404(req.params.id, res);
-  if (!row) return;
+//   days:      work days this visit takes (empty = back to the estimate)
+router.patch("/pieces/:id", requireAuth("viewer"), (req, res) => {
+  const found = pieceOr404(req.params.id, res);
+  if (!found) return;
+  const { piece } = found;
   const body = req.body || {};
   const patch = {};
-  let toScheduled = false;
 
   if ("crewId" in body) {
     if (!listCrews().some((c) => c.id === body.crewId)) return res.status(400).json({ error: "Unknown crew" });
@@ -172,54 +177,60 @@ router.patch("/jobs/:id", requireAuth("viewer"), (req, res) => {
     patch.crewLocked = 1;
   }
   if ("days" in body) {
-    if (body.days === null || body.days === "") patch.actualWorkDays = null;
+    if (body.days === null || body.days === "") patch.days = null;
     else {
       const n = Number(body.days);
       if (!Number.isFinite(n) || n <= 0 || n > 120) return res.status(400).json({ error: "days must be a positive number" });
-      patch.actualWorkDays = n;
+      patch.days = n;
     }
   }
   if ("startDate" in body) {
     if (!isDateKey(body.startDate)) return res.status(400).json({ error: "startDate must be YYYY-MM-DD" });
     patch.startDate = body.startDate;
-    patch.scheduleLocked = 1;
+    patch.locked = 1;
   }
-  if (body.locked === true) {
-    if (!patch.startDate) {
-      const s = rescheduleAll();
-      const slot = s.slots[row.id];
-      if (!slot) return res.status(400).json({ error: "No date to lock yet" });
-      patch.startDate = slot.start;
-    }
-    patch.scheduleLocked = 1;
-    if (row.stage === "won") {
-      patch.stage = "scheduled";
-      patch.scheduledAt = new Date().toISOString();
-      toScheduled = true;
-    }
+  if (body.locked === true && !patch.startDate) {
+    const slot = rescheduleAll().slots[piece.id];
+    if (!slot) return res.status(400).json({ error: "No date to lock yet" });
+    patch.startDate = slot.start;
+    patch.locked = 1;
   } else if (body.locked === false) {
-    patch.scheduleLocked = 0;
+    patch.locked = 0;
   }
 
   const fields = Object.keys(patch);
   if (!fields.length) return res.status(400).json({ error: "Nothing to change" });
-  db.prepare(`UPDATE leads SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({ ...patch, id: row.id });
-  if (toScheduled) {
-    logMove({ type: "lead", entityId: row.id, entityName: row.name, fromStage: "won", toStage: "scheduled", role: req.role });
-  }
+  db.prepare(`UPDATE job_pieces SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({ ...patch, id: piece.id });
   res.json(snapshot(req.role));
 });
 
-// the crew got going: on to In Progress, with today as the real start
-router.post("/jobs/:id/started", requireAuth("viewer"), (req, res) => {
-  const row = queueJobOr404(req.params.id, res);
-  if (!row) return;
-  if (!QUEUE_STAGES.has(row.stage)) return res.status(400).json({ error: "That job's already started" });
-  const now = new Date().toISOString();
-  db.prepare(
-    `UPDATE leads SET stage = 'progress', startDate = @startDate, scheduleLocked = 1, scheduledAt = COALESCE(scheduledAt, @now), paidAt = NULL WHERE id = @id`
-  ).run({ id: row.id, startDate: localDateKey(), now });
-  logMove({ type: "lead", entityId: row.id, entityName: row.name, fromStage: row.stage, toStage: "progress", role: req.role });
+router.post("/pieces/:id/started", requireAuth("viewer"), (req, res) => {
+  const found = pieceOr404(req.params.id, res);
+  if (!found) return;
+  if (found.piece.startedAt) return res.status(400).json({ error: "Already started" });
+  markPieceStarted(found.piece, req.role);
+  res.json(snapshot(req.role));
+});
+
+router.post("/pieces/:id/done", requireAuth("viewer"), (req, res) => {
+  const found = pieceOr404(req.params.id, res);
+  if (!found) return;
+  if (found.piece.doneAt) return res.status(400).json({ error: "Already done" });
+  const { completed } = markPieceDone(found.piece, req.role);
+  if (completed) sendDueReportReminders().catch((err) => console.error("report reminder sweep failed:", err.message));
+  res.json(snapshot(req.role));
+});
+
+// "the customer's been told": every visit keeps its current date, and a
+// Won job moves to Scheduled
+router.post("/jobs/:leadId/confirm", requireAuth("viewer"), (req, res) => {
+  const lead = db.prepare(`SELECT * FROM leads WHERE id = ? AND archived = 0`).get(req.params.leadId);
+  if (!lead || !["won", "scheduled", "progress"].includes(lead.stage)) return res.status(404).json({ error: "That job isn't on the schedule" });
+  confirmLead(lead.id);
+  if (lead.stage === "won") {
+    db.prepare(`UPDATE leads SET stage = 'scheduled', scheduledAt = ? WHERE id = ?`).run(new Date().toISOString(), lead.id);
+    logMove({ type: "lead", entityId: lead.id, entityName: lead.name, fromStage: "won", toStage: "scheduled", role: req.role });
+  }
   res.json(snapshot(req.role));
 });
 

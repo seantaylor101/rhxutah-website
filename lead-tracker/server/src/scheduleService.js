@@ -2,9 +2,14 @@ import { randomUUID } from "node:crypto";
 import { db } from "./db.js";
 import { localDateKey } from "./businessTime.js";
 import { parseJobDetails } from "./jobDetails.js";
+import { logMove } from "./activityLog.js";
 import {
   buildSchedule,
-  pickCrew,
+  crewForType,
+  planPieces,
+  phaseRange,
+  workTypesOf,
+  workLabel,
   paceByType,
   addDays,
   CREW_KINDS,
@@ -89,22 +94,33 @@ export function setCrewOffDays(crewId, offDays) {
   db.prepare(`UPDATE crews SET offDays = ? WHERE id = ?`).run(JSON.stringify([...new Set(offDays)].sort()), crewId);
 }
 
-// after crews are added, edited or removed: jobs the system placed itself
-// (crew picked automatically, date not locked) get their crew picked again,
-// so e.g. adding a gutter sub sends the gutter jobs waiting in line to them.
-// Anything a person placed by hand stays where it is.
-export function releaseAutoCrews() {
-  db.prepare(
-    `UPDATE leads SET crewId = NULL WHERE archived = 0 AND stage IN ('won', 'scheduled') AND scheduleLocked = 0 AND crewLocked = 0`
-  ).run();
-}
-
 export function nextQueuePos() {
-  return (db.prepare(`SELECT MAX(queuePos) AS m FROM leads`).get().m ?? 0) + 1;
+  const a = db.prepare(`SELECT MAX(queuePos) AS m FROM leads`).get().m ?? 0;
+  const b = db.prepare(`SELECT MAX(queuePos) AS m FROM job_pieces`).get().m ?? 0;
+  return Math.max(a, b) + 1;
 }
 
 function scheduleLeads() {
   return db.prepare(`SELECT * FROM leads WHERE archived = 0 AND stage IN ('won', 'scheduled', 'progress')`).all();
+}
+
+function rowToPiece(row) {
+  return { ...row, types: parseJsonArray(row.types).filter((t) => typeof t === "string"), locked: !!row.locked, crewLocked: !!row.crewLocked };
+}
+
+export function piecesOf(leadId) {
+  return db.prepare(`SELECT * FROM job_pieces WHERE leadId = ?`).all(leadId).map(rowToPiece);
+}
+
+function piecesFor(leads) {
+  const ids = new Set(leads.map((l) => l.id));
+  return db.prepare(`SELECT * FROM job_pieces`).all().map(rowToPiece).filter((p) => ids.has(p.leadId));
+}
+
+// a job that's (re)won starts fresh: its old pieces described a plan that
+// no longer applies
+export function resetPieces(leadId) {
+  db.prepare(`DELETE FROM job_pieces WHERE leadId = ?`).run(leadId);
 }
 
 function pace() {
@@ -121,44 +137,128 @@ function earliestStart(today) {
   return addDays(today, 1);
 }
 
-// Re-lay the whole schedule and save any start date that moved. Cheap (a
-// few dozen rows), so it runs after every change that could matter and on a
-// sweep, which is also what slides the line forward as days pass.
+const isPinned = (p) => p.locked || p.crewLocked || p.startedAt || p.doneAt || p.days != null;
+const pieceKey = (p) => `${p.crewId}:${p.types.join("+")}`;
+const firstPhase = (p) => phaseRange(p.types)?.min ?? 99;
+
+const insertPiece = db.prepare(
+  `INSERT INTO job_pieces (id, leadId, types, crewId, crewLocked, queuePos, startDate, endDate, locked, days, startedAt, doneAt, createdAt)
+   VALUES (@id, @leadId, @types, @crewId, 0, @queuePos, @startDate, NULL, @locked, NULL, @startedAt, NULL, @createdAt)`
+);
+
+// Make each job's pieces match its work and the current crews. Pieces a
+// person touched (date locked, crew picked, day count set, started, done)
+// are kept exactly as they are; the rest of the job's work is regrouped
+// into crew visits. Runs every reschedule, so editing a job's description,
+// filling in its estimate answers, or adding a sub all re-sort on their
+// own. Returns true if anything changed.
+function syncPieces({ crews, leads, pieces, lanes, today }) {
+  let changed = false;
+  const crewIds = new Set(crews.map((c) => c.id));
+  const now = new Date().toISOString();
+
+  // a crew was removed: its pinned pieces go to whoever does that work now
+  for (const p of pieces.filter((p) => !crewIds.has(p.crewId))) {
+    db.prepare(`UPDATE job_pieces SET crewId = ?, crewLocked = 0 WHERE id = ?`).run(crewForType(p.types[0], crews, lanes), p.id);
+    changed = true;
+  }
+  if (changed) pieces = piecesFor(leads);
+
+  for (const lead of leads) {
+    const mine = pieces.filter((p) => p.leadId === lead.id);
+    const pinned = mine.filter(isPinned);
+    const auto = mine.filter((p) => !isPinned(p));
+    const covered = new Set(pinned.flatMap((p) => p.types));
+    const remaining = workTypesOf(lead).filter((t) => !covered.has(t));
+    const preferFor = (t) => auto.find((p) => p.types.includes(t))?.crewId || null;
+    const desired = remaining.length ? planPieces(remaining, (t) => crewForType(t, crews, lanes, preferFor(t))) : [];
+
+    const same = desired.map(pieceKey).sort().join("|") === auto.map(pieceKey).sort().join("|");
+    if (!same) {
+      const fresh = mine.length === 0;
+      const base = auto.length ? Math.min(...auto.map((p) => p.queuePos ?? Infinity)) : lead.queuePos ?? nextQueuePos();
+      db.transaction(() => {
+        for (const p of auto) db.prepare(`DELETE FROM job_pieces WHERE id = ?`).run(p.id);
+        const ordered = [...desired].sort((a, b) => firstPhase(a) - firstPhase(b));
+        ordered.forEach((g, i) => {
+          // a date a person set on the job before it had pieces belongs to
+          // its first visit
+          const carry = fresh && i === 0 && lead.scheduleLocked && isDateKey(lead.startDate);
+          insertPiece.run({
+            id: randomUUID(),
+            leadId: lead.id,
+            types: JSON.stringify(g.types),
+            crewId: g.crewId,
+            queuePos: Number.isFinite(base) ? base : nextQueuePos(),
+            startDate: carry ? lead.startDate : null,
+            locked: carry ? 1 : 0,
+            startedAt: null,
+            createdAt: now,
+          });
+        });
+      })();
+      changed = true;
+    }
+
+    // a job that's on site has at least one visit underway (e.g. moved to
+    // In Progress from the board): call its first visit started
+    if (lead.stage === "progress") {
+      const current = piecesOf(lead.id);
+      if (current.length && !current.some((p) => p.startedAt)) {
+        const first = current.sort((a, b) => firstPhase(a) - firstPhase(b))[0];
+        db.prepare(`UPDATE job_pieces SET startedAt = ?, startDate = ?, locked = 1 WHERE id = ?`).run(now, lead.startDate || today, first.id);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+// Re-lay the whole schedule and save the dates it picks. Cheap (a few dozen
+// rows), so it runs after every change that could matter and on a sweep,
+// which is also what slides the line forward as days pass.
 export function rescheduleAll(now = new Date()) {
   const crews = listCrews();
   const today = localDateKey(now);
   const earliest = earliestStart(today);
   const p = pace();
-  let leads = scheduleLeads();
-  const crewIds = new Set(crews.map((c) => c.id));
+  const leads = scheduleLeads();
+  let pieces = piecesFor(leads);
 
-  // anything without a crew (or whose crew was removed) gets one picked for it
-  const homeless = leads.filter((l) => !crewIds.has(l.crewId));
-  if (homeless.length && crews.length) {
-    const setCrew = db.prepare(`UPDATE leads SET crewId = ?, queuePos = COALESCE(queuePos, ?) WHERE id = ?`);
-    for (const lead of homeless.sort((a, b) => (a.queuePos ?? Infinity) - (b.queuePos ?? Infinity))) {
-      const housed = leads.filter((l) => crewIds.has(l.crewId));
-      const { crews: lanes } = buildSchedule({ crews, leads: housed, today, earliest, pace: p });
-      lead.crewId = pickCrew(lead, crews, lanes);
-      lead.queuePos ??= nextQueuePos();
-      setCrew.run(lead.crewId, lead.queuePos, lead.id);
+  const first = buildSchedule({ crews, pieces, leads, today, earliest, pace: p });
+  if (crews.length && syncPieces({ crews, leads, pieces, lanes: first.crews, today })) pieces = piecesFor(leads);
+  const result = buildSchedule({ crews, pieces, leads, today, earliest, pace: p });
+
+  const setPiece = db.prepare(`UPDATE job_pieces SET startDate = @startDate, endDate = @endDate WHERE id = @id`);
+  const setLead = db.prepare(`UPDATE leads SET startDate = @startDate, scheduleLocked = @locked WHERE id = @id`);
+  db.transaction(() => {
+    for (const piece of pieces) {
+      const slot = result.slots[piece.id];
+      if (!slot) continue;
+      const startDate = piece.locked || piece.startedAt ? piece.startDate : slot.start;
+      if (startDate !== piece.startDate || slot.end !== piece.endDate) setPiece.run({ id: piece.id, startDate, endDate: slot.end });
     }
-    leads = scheduleLeads();
-  }
-
-  const result = buildSchedule({ crews, leads, today, earliest, pace: p });
-
-  const setStart = db.prepare(`UPDATE leads SET startDate = ? WHERE id = ?`);
-  const save = db.transaction(() => {
+    // the job's own start date (board, Job Calendar, PM pushes) is its first
+    // visit; "locked" once every visit's date is settled
     for (const lead of leads) {
-      const slot = result.slots[lead.id];
-      if (!slot || lead.scheduleLocked || !QUEUE_STAGES.has(lead.stage)) continue;
-      if (lead.startDate !== slot.start) setStart.run(slot.start, lead.id);
+      if (!QUEUE_STAGES.has(lead.stage)) continue;
+      const mine = pieces.filter((x) => x.leadId === lead.id && result.slots[x.id]);
+      if (!mine.length) continue;
+      const startDate = mine.map((x) => result.slots[x.id].start).sort()[0];
+      const locked = mine.every((x) => x.locked || x.startedAt) ? 1 : 0;
+      if (startDate !== lead.startDate || locked !== lead.scheduleLocked) setLead.run({ id: lead.id, startDate, locked });
     }
-  });
-  save();
+  })();
 
-  return { crewList: crews, lanes: result.crews, slots: result.slots, leads: scheduleLeads(), today, earliest };
+  return {
+    crewList: crews,
+    lanes: result.crews,
+    slots: result.slots,
+    leads: scheduleLeads(),
+    pieces: piecesFor(leads),
+    today,
+    earliest,
+  };
 }
 
 export function safeReschedule() {
@@ -167,6 +267,100 @@ export function safeReschedule() {
   } catch (err) {
     console.error("reschedule failed:", err.message);
   }
+}
+
+// ── things a person does to a job ─────────────────────────────────────
+
+// "the customer's been told": every visit not yet underway keeps the date
+// it has right now
+export function confirmLead(leadId) {
+  const s = rescheduleAll();
+  const lock = db.prepare(`UPDATE job_pieces SET locked = 1, startDate = ? WHERE id = ?`);
+  for (const p of s.pieces.filter((p) => p.leadId === leadId && !p.startedAt && !p.doneAt)) {
+    if (s.slots[p.id]) lock.run(s.slots[p.id].start, p.id);
+  }
+  safeReschedule();
+}
+
+// a date typed on the job itself (the lead card's Start date): it's the
+// job's first visit. Clearing it hands every visit back to the scheduler.
+export function pinLeadStart(leadId, date) {
+  rescheduleAll();
+  const open = piecesOf(leadId).filter((p) => !p.startedAt && !p.doneAt);
+  if (!date) {
+    db.prepare(`UPDATE job_pieces SET locked = 0 WHERE leadId = ? AND startedAt IS NULL`).run(leadId);
+  } else if (open.length) {
+    const first = open.sort((a, b) => firstPhase(a) - firstPhase(b) || String(a.startDate).localeCompare(String(b.startDate)))[0];
+    db.prepare(`UPDATE job_pieces SET startDate = ?, locked = 1 WHERE id = ?`).run(date, first.id);
+  }
+  safeReschedule();
+}
+
+// moved to In Progress from the board: its first unstarted visit started
+export function startFirstPiece(leadId, date) {
+  rescheduleAll();
+  const pieces = piecesOf(leadId);
+  if (pieces.some((p) => p.startedAt)) return;
+  const first = pieces.sort((a, b) => firstPhase(a) - firstPhase(b) || String(a.startDate).localeCompare(String(b.startDate)))[0];
+  if (first) db.prepare(`UPDATE job_pieces SET startedAt = ?, startDate = ?, locked = 1 WHERE id = ?`).run(new Date().toISOString(), date, first.id);
+  safeReschedule();
+}
+
+export function getPiece(id) {
+  const row = db.prepare(`SELECT * FROM job_pieces WHERE id = ?`).get(id);
+  return row ? rowToPiece(row) : null;
+}
+
+// this crew got going today. The job moves to In Progress if it wasn't yet.
+export function markPieceStarted(piece, role) {
+  const today = localDateKey();
+  const now = new Date().toISOString();
+  db.prepare(`UPDATE job_pieces SET startedAt = ?, startDate = ?, locked = 1 WHERE id = ?`).run(now, today, piece.id);
+  const lead = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(piece.leadId);
+  if (lead && QUEUE_STAGES.has(lead.stage)) {
+    db.prepare(
+      `UPDATE leads SET stage = 'progress', startDate = @today, scheduledAt = COALESCE(scheduledAt, @now), paidAt = NULL WHERE id = @id`
+    ).run({ id: lead.id, today, now });
+    logMove({ type: "lead", entityId: lead.id, entityName: lead.name, fromStage: lead.stage, toStage: "progress", role });
+  }
+  safeReschedule();
+}
+
+// this crew's part is finished; their line moves up. Once every visit on
+// the job is done, the job moves to Completed (which starts the final-
+// report reminders, same as completing it from the board).
+export function markPieceDone(piece, role) {
+  const now = new Date().toISOString();
+  // its bar on the calendar ends the day it actually finished
+  db.prepare(`UPDATE job_pieces SET doneAt = ?, startedAt = COALESCE(startedAt, ?), endDate = ? WHERE id = ?`).run(now, now, localDateKey(), piece.id);
+  const lead = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(piece.leadId);
+  let completed = false;
+  if (lead && lead.stage === "progress" && piecesOf(lead.id).every((p) => p.doneAt)) {
+    db.prepare(`UPDATE leads SET stage = 'completed', completedAt = ?, paidAt = NULL WHERE id = ?`).run(now, lead.id);
+    logMove({ type: "lead", entityId: lead.id, entityName: lead.name, fromStage: "progress", toStage: "completed", role });
+    completed = true;
+  }
+  safeReschedule();
+  return { completed };
+}
+
+// what the lead card and Job Calendar show for each visit
+export function pieceSummaries(leadId) {
+  const names = Object.fromEntries(listCrews().map((c) => [c.id, c.name]));
+  return piecesOf(leadId)
+    .sort((a, b) => firstPhase(a) - firstPhase(b) || String(a.startDate).localeCompare(String(b.startDate)))
+    .map((p) => ({
+      id: p.id,
+      types: p.types,
+      label: workLabel(p.types),
+      crewId: p.crewId,
+      crewName: names[p.crewId] || "",
+      startDate: p.startDate,
+      endDate: p.endDate,
+      locked: p.locked,
+      started: !!p.startedAt,
+      done: !!p.doneAt,
+    }));
 }
 
 // ── "Needs you" ───────────────────────────────────────────────────────
@@ -183,52 +377,73 @@ function materialsSorted(lead) {
 // keeps only what happens on site, "did it start?" and materials
 const VIEWER_NEED_KINDS = new Set(["start", "materials"]);
 
-export function buildNeeds({ crewList, leads, slots, lanes, today, role = "owner" }) {
-  const byId = Object.fromEntries(leads.map((l) => [l.id, l]));
+export function buildNeeds({ crewList, leads, pieces, slots, lanes, today, role = "owner" }) {
   const crewName = Object.fromEntries(crewList.map((c) => [c.id, c.name]));
   const soon = addDays(today, 7);
   const needs = [];
 
   for (const lead of leads) {
-    const slot = slots[lead.id];
-    if (!slot) continue;
-    const base = { leadId: lead.id, name: lead.name, job: lead.job || "", phone: lead.phone || "", crewId: slot.crewId, date: slot.start };
+    const mine = pieces.filter((p) => p.leadId === lead.id && slots[p.id]);
+    if (!mine.length) continue;
+    const base = { leadId: lead.id, name: lead.name, job: lead.job || "", phone: lead.phone || "" };
+    const upcoming = mine.filter((p) => !p.startedAt).map((p) => slots[p.id]).sort((a, b) => a.start.localeCompare(b.start));
 
-    if (slot.conflictWith) {
-      const other = byId[slot.conflictWith];
-      needs.push({
-        ...base,
-        kind: "conflict",
-        rank: 0,
-        title: `${lead.name} overlaps ${other ? other.name : "another job"}`,
-        detail: `Both are set for ${crewName[slot.crewId] || "the same crew"} on the same days. Unlock one and it'll find the next open spot.`,
-      });
+    for (const p of mine) {
+      const slot = slots[p.id];
+      const who = crewName[slot.crewId] || "The crew";
+      if (slot.conflictWith) {
+        const other = pieces.find((x) => x.id === slot.conflictWith);
+        const otherLead = other && leads.find((l) => l.id === other.leadId);
+        needs.push({
+          ...base,
+          pieceId: p.id,
+          crewId: slot.crewId,
+          date: slot.start,
+          kind: "conflict",
+          rank: 0,
+          title: `${lead.name} overlaps ${otherLead ? otherLead.name : "another job"}`,
+          detail: `Both are booked for ${who} on the same days. Unlock one and it'll find the next open spot.`,
+        });
+      } else if (slot.orderProblem && !p.startedAt) {
+        const blocker = slots[slot.orderProblem];
+        needs.push({
+          ...base,
+          pieceId: p.id,
+          crewId: slot.crewId,
+          date: slot.start,
+          kind: "conflict",
+          rank: 0,
+          title: `${lead.name}: ${slot.label.toLowerCase()} is booked before the ${blocker ? blocker.label.toLowerCase() : "earlier work"} is done`,
+          detail: `${blocker ? `${crewName[blocker.crewId]} finishes ${blocker.end}. ` : ""}Unlock it and it'll go right after.`,
+        });
+      }
+      if (!p.startedAt && p.locked && slot.start <= today) {
+        needs.push({
+          ...base,
+          pieceId: p.id,
+          crewId: slot.crewId,
+          date: slot.start,
+          kind: "start",
+          rank: 1,
+          title: `${who} ${slot.late ? "was supposed to start" : "starts"} ${slot.label.toLowerCase()} at ${lead.name}${slot.late ? "" : " today"}`,
+          detail: "Did they get going? Tap Started and the rest of the line adjusts.",
+        });
+      }
     }
-    if (QUEUE_STAGES.has(lead.stage) && lead.scheduleLocked && slot.start <= today) {
+
+    const unconfirmed = upcoming.filter((s) => !s.locked);
+    if (unconfirmed.length && unconfirmed[0].start <= soon) {
       needs.push({
         ...base,
-        kind: "start",
-        rank: 1,
-        title: `${lead.name} ${slot.late ? "was supposed to start" : "starts today"}`,
-        detail: "Did the crew get going? Tap Started and the rest of the line adjusts.",
-      });
-    } else if (QUEUE_STAGES.has(lead.stage) && !lead.scheduleLocked && slot.start <= soon) {
-      needs.push({
-        ...base,
+        date: unconfirmed[0].start,
         kind: "confirm",
         rank: 2,
-        title: `Tell ${lead.name} their start date`,
-        detail: "Text them, then tap Confirmed so the date stays put.",
+        title: `Tell ${lead.name} their start date${upcoming.length > 1 ? "s" : ""}`,
+        detail: "Text them, then tap Confirmed so the dates stay put.",
       });
     }
-    if (QUEUE_STAGES.has(lead.stage) && slot.start <= soon && !materialsSorted(lead)) {
-      needs.push({
-        ...base,
-        kind: "materials",
-        rank: 3,
-        title: `Order materials for ${lead.name}`,
-        detail: "Nothing's marked ordered yet.",
-      });
+    if (upcoming.length && upcoming[0].start <= soon && !materialsSorted(lead)) {
+      needs.push({ ...base, date: upcoming[0].start, kind: "materials", rank: 3, title: `Order materials for ${lead.name}`, detail: "Nothing's marked ordered yet." });
     }
   }
 
@@ -248,17 +463,13 @@ export function buildNeeds({ crewList, leads, slots, lanes, today, role = "owner
     });
   }
 
-  if (role !== "owner") {
-    const kept = needs.filter((n) => VIEWER_NEED_KINDS.has(n.kind));
-    needs.length = 0;
-    needs.push(...kept);
-  }
+  const visible = role === "owner" ? needs : needs.filter((n) => VIEWER_NEED_KINDS.has(n.kind));
 
   // one card per job: its most urgent item leads, the rest ride along as
   // "also" lines, so the list is a handful of jobs, not a pile of chores
   const merged = [];
   const byLead = {};
-  for (const n of needs.sort((a, b) => a.rank - b.rank)) {
+  for (const n of visible.sort((a, b) => a.rank - b.rank)) {
     if (!n.leadId) {
       merged.push(n);
       continue;

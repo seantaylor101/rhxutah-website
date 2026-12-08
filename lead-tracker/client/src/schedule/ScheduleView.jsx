@@ -82,11 +82,21 @@ function smsHref(phone, body) {
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent);
   return `sms:${digits}${ios ? "&" : "?"}body=${encodeURIComponent(body)}`;
 }
+// one text covering every crew visit still to come on the job
 function startText(job) {
-  return `Hi ${firstName(job.name)}, this is Ridgeline Home Exteriors. You're on our schedule to start your ${
-    job.job ? job.job.toLowerCase() : "project"
-  } on ${fmtLong(job.start)}. Does that still work for you?`;
+  const visits = [...(job.started ? [] : [{ label: job.label, start: job.start }]), ...(job.siblings || []).filter((s) => !s.done && !s.started && s.start)].sort(
+    (a, b) => a.start.localeCompare(b.start)
+  );
+  const hi = `Hi ${firstName(job.name)}, this is Ridgeline Home Exteriors.`;
+  if (visits.length <= 1) {
+    return `${hi} You're on our schedule to start your ${job.job ? job.job.toLowerCase() : "project"} on ${fmtLong(job.start)}. Does that still work for you?`;
+  }
+  const parts = visits.map((v) => `${v.label.toLowerCase()} on ${fmtLong(v.start)}`);
+  const list = parts.length === 2 ? parts.join(" and ") : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+  return `${hi} Here's your schedule: ${list}. Does that still work for you?`;
 }
+
+const crewNameOf = (data, id) => data.crews.find((c) => c.id === id)?.name || "";
 
 // ── data ──────────────────────────────────────────────────────────────
 
@@ -131,7 +141,8 @@ export function useSchedule() {
 function laneInfo(data, crew) {
   const jobs = data.jobs.filter((j) => j.crewId === crew.id).sort((a, b) => a.position - b.position);
   const colorOf = {};
-  jobs.forEach((j, i) => (colorOf[j.leadId] = JOB_COLORS[i % JOB_COLORS.length]));
+  let n = 0;
+  for (const j of jobs) if (!colorOf[j.leadId]) colorOf[j.leadId] = JOB_COLORS[n++ % JOB_COLORS.length];
   const jobOnDay = {};
   for (const j of jobs) for (const d of j.workdays || []) jobOnDay[d] ||= j;
   return { jobs, colorOf, jobOnDay };
@@ -179,7 +190,7 @@ function StatusPill({ job }) {
   let label = "Projected";
   let color = C.muted;
   let bg = C.surfaceMuted;
-  if (job.stage === "progress") {
+  if (job.started) {
     label = job.overrun ? "On site · running long" : "On site";
     color = "#fff";
     bg = job.overrun ? C.rust : C.progress;
@@ -227,7 +238,9 @@ const NEED_STYLE = {
 };
 
 function NeedActions({ need, data, act, onOpenLead, small }) {
-  const job = data.jobs.find((j) => j.leadId === need.leadId);
+  const job =
+    data.jobs.find((j) => j.pieceId === need.pieceId) ||
+    data.jobs.filter((j) => j.leadId === need.leadId).sort((a, b) => a.start.localeCompare(b.start))[0];
   const buttons = [];
   if (need.kind === "confirm" && job) {
     if (job.phone) {
@@ -238,27 +251,27 @@ function NeedActions({ need, data, act, onOpenLead, small }) {
       );
     }
     buttons.push(
-      <Btn key="ok" small={small} tone="primary" onClick={() => act(() => api.editScheduleJob(job.leadId, { locked: true }))}>
+      <Btn key="ok" small={small} tone="primary" onClick={() => act(() => api.confirmJob(job.leadId))}>
         ✓ Confirmed
       </Btn>
     );
   }
   if (need.kind === "start" && job) {
     buttons.push(
-      <Btn key="go" small={small} tone="primary" onClick={() => act(() => api.markJobStarted(job.leadId))}>
+      <Btn key="go" small={small} tone="primary" onClick={() => act(() => api.pieceStarted(job.pieceId))}>
         ✓ Started
       </Btn>
     );
     buttons.push(
-      <Btn key="flow" small={small} onClick={() => act(() => api.editScheduleJob(job.leadId, { locked: false }))}>
+      <Btn key="flow" small={small} onClick={() => act(() => api.editPiece(job.pieceId, { locked: false }))}>
         Not yet, find the next spot
       </Btn>
     );
   }
   if (need.kind === "conflict" && job) {
     buttons.push(
-      <Btn key="unlock" small={small} tone="primary" onClick={() => act(() => api.editScheduleJob(job.leadId, { locked: false }))}>
-        Move {firstName(job.name)} to the next open spot
+      <Btn key="unlock" small={small} tone="primary" onClick={() => act(() => api.editPiece(job.pieceId, { locked: false }))}>
+        Move it to the next open spot
       </Btn>
     );
   }
@@ -421,8 +434,8 @@ function DayStrip({ crew, data, info, act }) {
             <button
               type="button"
               onClick={() => toggleOff(d, false)}
-              style={{ ...cell, background: col.bg, color: col.text, border: "none", cursor: "pointer", opacity: job.stage === "progress" || job.locked ? 1 : 0.6 }}
-              title={job.name}
+              style={{ ...cell, background: col.bg, color: col.text, border: "none", cursor: "pointer", opacity: job.started || job.locked ? 1 : 0.6 }}
+              title={`${job.name} · ${job.label}`}
             >
               {job.name.slice(0, 3)}
             </button>
@@ -456,6 +469,27 @@ function DayStrip({ crew, data, info, act }) {
   );
 }
 
+// for a combo job: the job's other crew visits, and what this one waits on
+function ComboLine({ job, data }) {
+  if (!job.siblings || !job.siblings.length) return null;
+  const waitsOn = job.started ? [] : job.siblings.filter((s) => job.preds.includes(s.pieceId) && !s.done);
+  return (
+    <div style={{ fontFamily: FONT_BODY, fontSize: 12.5, color: C.muted, marginTop: 3, lineHeight: 1.45 }}>
+      {waitsOn.length > 0 && (
+        <div style={{ color: C.scheduled, fontWeight: 700 }}>
+          ⏳ After {waitsOn.map((s) => `${crewNameOf(data, s.crewId)}'s ${s.label.toLowerCase()}`).join(" and ")}
+        </div>
+      )}
+      <div>
+        Also:{" "}
+        {job.siblings
+          .map((s) => `${s.label} (${crewNameOf(data, s.crewId)}) ${s.done ? "✓ done" : s.started ? "on site" : relDay(s.start, data.today)}`)
+          .join(" · ")}
+      </div>
+    </div>
+  );
+}
+
 function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle, canMoveUp, canMoveDown }) {
   const [dateDraft, setDateDraft] = useState(job.start);
   const [daysDraft, setDaysDraft] = useState(String(job.days));
@@ -464,7 +498,7 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
     setDaysDraft(String(job.days));
   }, [job.start, job.days]);
 
-  const onSite = job.stage === "progress";
+  const onSite = job.started;
   const inLine = !onSite;
   const movable = inLine && !job.locked;
   const startsBy = job.start <= data.today;
@@ -496,8 +530,9 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
             <StatusPill job={job} />
           </div>
           <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: C.muted, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {job.job || "No job description"} · {job.days} day{job.days === 1 ? "" : "s"}
+            {job.label} · {job.days} day{job.days === 1 ? "" : "s"}
           </div>
+          <ComboLine job={job} data={data} />
         </div>
         <div style={{ textAlign: "right", flex: "0 0 auto" }}>
           <div style={{ fontFamily: FONT_BODY, fontWeight: 700, fontSize: 14, color: C.ink }}>{onSite ? `till ${relDay(job.end, data.today)}` : relDay(job.start, data.today)}</div>
@@ -509,8 +544,13 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
         <div style={{ padding: "0 0 14px 50px", display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {inLine && startsBy && (
-              <Btn small tone="primary" onClick={() => act(() => api.markJobStarted(job.leadId))}>
+              <Btn small tone="primary" onClick={() => act(() => api.pieceStarted(job.pieceId))}>
                 ✓ Started
+              </Btn>
+            )}
+            {onSite && (
+              <Btn small tone="primary" onClick={() => act(() => api.pieceDone(job.pieceId))}>
+                ✓ {crew.name} is done
               </Btn>
             )}
             {inLine && job.phone && (
@@ -519,12 +559,12 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
               </Btn>
             )}
             {movable && (
-              <Btn small tone="primary" onClick={() => act(() => api.editScheduleJob(job.leadId, { locked: true }))}>
+              <Btn small tone="primary" onClick={() => act(() => api.confirmJob(job.leadId))}>
                 ✓ Customer confirmed
               </Btn>
             )}
             {inLine && job.locked && (
-              <Btn small onClick={() => act(() => api.editScheduleJob(job.leadId, { locked: false }))}>
+              <Btn small onClick={() => act(() => api.editPiece(job.pieceId, { locked: false }))}>
                 Unlock, let it move with the line
               </Btn>
             )}
@@ -532,13 +572,13 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
 
           {movable && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <Btn small disabled={!canMoveUp} onClick={() => act(() => api.moveScheduleJob(job.leadId, "up"))}>
+              <Btn small disabled={!canMoveUp} onClick={() => act(() => api.movePiece(job.pieceId, "up"))}>
                 ▲ Sooner
               </Btn>
-              <Btn small disabled={!canMoveDown} onClick={() => act(() => api.moveScheduleJob(job.leadId, "down"))}>
+              <Btn small disabled={!canMoveDown} onClick={() => act(() => api.movePiece(job.pieceId, "down"))}>
                 ▼ Later
               </Btn>
-              <Btn small disabled={!canMoveUp} onClick={() => act(() => api.moveScheduleJob(job.leadId, "front"))}>
+              <Btn small disabled={!canMoveUp} onClick={() => act(() => api.movePiece(job.pieceId, "front"))}>
                 Next up
               </Btn>
             </div>
@@ -550,7 +590,7 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
                 Pick a date (locks it)
                 <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
                   <input type="date" value={dateDraft} onChange={(e) => setDateDraft(e.target.value)} style={input} />
-                  <Btn small disabled={!dateDraft || dateDraft === job.start} onClick={() => act(() => api.editScheduleJob(job.leadId, { startDate: dateDraft }))}>
+                  <Btn small disabled={!dateDraft || dateDraft === job.start} onClick={() => act(() => api.editPiece(job.pieceId, { startDate: dateDraft }))}>
                     Set
                   </Btn>
                 </span>
@@ -560,11 +600,11 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
               Work days{job.daysSetByHand ? "" : " (estimated)"}
               <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
                 <input type="number" inputMode="decimal" min="0.5" step="0.5" value={daysDraft} onChange={(e) => setDaysDraft(e.target.value)} style={{ ...input, width: 70 }} />
-                <Btn small disabled={!(Number(daysDraft) > 0) || Number(daysDraft) === job.days} onClick={() => act(() => api.editScheduleJob(job.leadId, { days: Number(daysDraft) }))}>
+                <Btn small disabled={!(Number(daysDraft) > 0) || Number(daysDraft) === job.days} onClick={() => act(() => api.editPiece(job.pieceId, { days: Number(daysDraft) }))}>
                   Set
                 </Btn>
                 {job.daysSetByHand && (
-                  <Btn small tone="quiet" onClick={() => act(() => api.editScheduleJob(job.leadId, { days: null }))}>
+                  <Btn small tone="quiet" onClick={() => act(() => api.editPiece(job.pieceId, { days: null }))}>
                     Use estimate
                   </Btn>
                 )}
@@ -574,7 +614,7 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
               <label style={fieldLabel}>
                 Crew
                 <span style={{ display: "flex", marginTop: 4 }}>
-                  <select value={crew.id} onChange={(e) => act(() => api.editScheduleJob(job.leadId, { crewId: e.target.value }))} style={input}>
+                  <select value={crew.id} onChange={(e) => act(() => api.editPiece(job.pieceId, { crewId: e.target.value }))} style={input}>
                     {crews.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
@@ -604,7 +644,7 @@ function CrewLane({ crew, data, act, onOpenLead }) {
   const [openId, setOpenId] = useState(null);
   const inhouse = crew.kind === "inhouse";
   const todayOff = crew.offDays.includes(data.today);
-  const movable = info.jobs.filter((j) => j.stage !== "progress" && !j.locked).map((j) => j.leadId);
+  const movable = info.jobs.filter((j) => !j.started && !j.locked).map((j) => j.pieceId);
 
   return (
     <div style={{ ...card, borderTop: `5px solid ${inhouse ? C.accent : C.info}` }}>
@@ -641,10 +681,10 @@ function CrewLane({ crew, data, act, onOpenLead }) {
           </div>
         ) : (
           info.jobs.map((job) => {
-            const i = movable.indexOf(job.leadId);
+            const i = movable.indexOf(job.pieceId);
             return (
               <JobRow
-                key={job.leadId}
+                key={job.pieceId}
                 job={job}
                 color={info.colorOf[job.leadId]}
                 crew={crew}
@@ -652,8 +692,8 @@ function CrewLane({ crew, data, act, onOpenLead }) {
                 data={data}
                 act={act}
                 onOpenLead={onOpenLead}
-                open={openId === job.leadId}
-                onToggle={() => setOpenId((id) => (id === job.leadId ? null : job.leadId))}
+                open={openId === job.pieceId}
+                onToggle={() => setOpenId((id) => (id === job.pieceId ? null : job.pieceId))}
                 canMoveUp={i > 0}
                 canMoveDown={i >= 0 && i < movable.length - 1}
               />
@@ -861,7 +901,7 @@ export function UpNextTile({ onOpen }) {
       {lanes.map(({ crew, jobs, colorOf, jobOnDay }) => {
         const now = jobOnDay[data.today];
         const offToday = crew.offDays.includes(data.today) || !crew.workDays.includes(dayOfWeek(data.today)) || holidayName(data.today);
-        const next = jobs.find((j) => j.stage !== "progress" && j.leadId !== now?.leadId);
+        const next = jobs.find((j) => !j.started && j.pieceId !== now?.pieceId);
         return (
           <div key={crew.id} style={{ marginTop: 12 }}>
             <div style={{ fontFamily: FONT_BODY, fontSize: 11.5, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: crew.kind === "inhouse" ? C.accent : C.info }}>

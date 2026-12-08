@@ -2,6 +2,7 @@ import { db } from "./db.js";
 import { sendPushToRole } from "./pushService.js";
 import { BUSINESS_TZ } from "./businessTime.js";
 import { parseJobDetails, JOB_EQUIPMENT } from "./jobDetails.js";
+import { workLabel } from "../../shared/schedule.js";
 
 const SWEEP_MS = 5 * 60 * 1000;
 
@@ -35,12 +36,30 @@ function writeSetting(key, value) {
   ).run({ key, value });
 }
 
-// won/scheduled jobs whose start date lands on the given local calendar day —
-// startDate is already a plain "YYYY-MM-DD", so it compares directly
+// crew visits that start on the given local calendar day: a combo job's
+// later visits (the gutters after the siding) get their own heads-up, not
+// just the job's first day. Each row is the job plus `visit` ("Gutters —
+// My Crew") for the digest line.
 function jobsStartingOn(dateKey) {
   return db
-    .prepare(`SELECT * FROM leads WHERE stage IN ('won', 'scheduled') AND archived = 0 AND startDate = ?`)
-    .all(dateKey);
+    .prepare(
+      `SELECT leads.*, job_pieces.types AS pieceTypes, crews.name AS crewName
+       FROM job_pieces
+       JOIN leads ON leads.id = job_pieces.leadId
+       LEFT JOIN crews ON crews.id = job_pieces.crewId
+       WHERE leads.stage IN ('won', 'scheduled', 'progress') AND leads.archived = 0
+         AND job_pieces.startedAt IS NULL AND job_pieces.doneAt IS NULL AND job_pieces.startDate = ?`
+    )
+    .all(dateKey)
+    .map((row) => {
+      let types = [];
+      try {
+        types = JSON.parse(row.pieceTypes || "[]");
+      } catch {
+        types = [];
+      }
+      return { ...row, visit: `${workLabel(types)}${row.crewName ? ` — ${row.crewName}` : ""}` };
+    });
 }
 
 function jobsInProgress() {
@@ -53,7 +72,7 @@ function fmtShortDate(dateKey) {
 }
 
 function jobLabel(lead) {
-  return `${lead.name}${lead.job ? ` (${lead.job})` : ""}`;
+  return `${lead.name}${lead.visit ? ` (${lead.visit})` : lead.job ? ` (${lead.job})` : ""}`;
 }
 
 // one line per job, plus the prep the PM needs to know about before heading

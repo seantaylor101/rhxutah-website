@@ -154,6 +154,9 @@ export function paceByType(leads) {
   const byType = {};
   for (const l of leads || []) {
     if (!l.completedAt || !l.startDate || !(l.revenue > 0)) continue;
+    // a combo job's days cover several kinds of work; only single-kind
+    // jobs say anything about how fast that kind goes
+    if (workTypesOf(l).length > 1) continue;
     const days = resolveWorkDays(l);
     if (days == null) continue;
     (byType[jobTypeOf(l)] ||= []).push(days / (l.revenue / 1000));
@@ -263,102 +266,268 @@ function nextWorkday(isWork, from) {
 export const QUEUE_STAGES = new Set(["won", "scheduled"]);
 export const SCHEDULE_STAGES = new Set(["won", "scheduled", "progress"]);
 
+// ── combo jobs: one piece per crew ────────────────────────────────────
+// A job with several kinds of work (Hardie siding + gutters) is split into
+// pieces, one per crew, and each piece waits in its own crew's line. The
+// pieces follow the order the work has to happen on the house:
+//   phase 0  walls: siding, stucco/stone/plaster, roof, windows, decks, soffit
+//   phase 1  paint (after the walls are done)
+//   phase 2  gutters (after paint, so they go on finished fascia)
+//   phase 3  permanent lighting (last, on the finished gutters/fascia)
+// In-ground drains have no phase: they don't depend on anything, so they
+// ride along with that crew's visit when it can happen right away, or go
+// on their own whenever the crew is free.
+export const PHASE = {
+  sidingFull: 0,
+  sidingRepairVinyl: 0,
+  sidingRepairHardie: 0,
+  sidingRepair: 0,
+  stucco: 0,
+  roof: 0,
+  windows: 0,
+  deck: 0,
+  soffitFascia: 0,
+  other: 0,
+  paint: 1,
+  gutters: 2,
+  lighting: 3,
+};
+
+const SHORT_LABEL = {
+  gutters: "Gutters",
+  drainage: "Drains",
+  sidingFull: "Siding",
+  sidingRepairVinyl: "Vinyl repair",
+  sidingRepairHardie: "Hardie repair",
+  sidingRepair: "Siding repair",
+  stucco: "Stucco/stone",
+  paint: "Paint",
+  soffitFascia: "Soffit & fascia",
+  lighting: "Lighting",
+  roof: "Roof",
+  deck: "Deck",
+  windows: "Windows",
+  other: "Work",
+};
+
+export function workLabel(types) {
+  return (types || []).map((t) => SHORT_LABEL[t] || "Work").join(" + ");
+}
+
+export function phaseRange(types) {
+  const phases = (types || []).map((t) => PHASE[t]).filter((p) => p !== undefined);
+  if (!phases.length) return null;
+  return { min: Math.min(...phases), max: Math.max(...phases) };
+}
+
+// pieces of the same job that have to finish before this one starts
+export function predecessorsOf(piece, siblings) {
+  const mine = phaseRange(piece.types);
+  if (!mine) return [];
+  return siblings.filter((s) => {
+    if (s.id === piece.id) return false;
+    const theirs = phaseRange(s.types);
+    return theirs && theirs.max < mine.min;
+  });
+}
+
+// Group a job's work into crew visits. `crewOf(type)` says which crew does
+// each kind of work. Same crew + same phase is one visit. Same crew across
+// phases is also one visit when no other crew's work has to happen in
+// between (a vinyl repair + gutters by the in-house crew is one trip; a
+// vinyl repair, then the painter, then gutters is two).
+export function planPieces(types, crewOf) {
+  const order = (t) => (PHASE[t] ?? 9) * 100 + MAIN_WORK_ORDER.indexOf(t);
+  const phased = types.filter((t) => PHASE[t] !== undefined);
+  const free = types.filter((t) => PHASE[t] === undefined);
+
+  let groups = [];
+  for (const t of phased) {
+    const crewId = crewOf(t);
+    const p = PHASE[t];
+    const g = groups.find((x) => x.crewId === crewId && x.min === p && x.max === p);
+    if (g) g.types.push(t);
+    else groups.push({ crewId, types: [t], min: p, max: p });
+  }
+  groups.sort((a, b) => a.min - b.min);
+
+  // merge a crew's later-phase visit into its earlier one when nobody else
+  // works in that stretch
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (const a of groups) {
+      const b = groups.find((g) => g !== a && g.crewId === a.crewId && g.min > a.max);
+      if (!b) continue;
+      const between = groups.some((g) => g.crewId !== a.crewId && g.min <= b.min && g.max >= a.min);
+      if (between) continue;
+      a.types.push(...b.types);
+      a.max = b.max;
+      groups = groups.filter((g) => g !== b);
+      merged = true;
+      break;
+    }
+  }
+
+  // free-floating work (drains) rides along with that crew's visit only if
+  // the visit isn't waiting on another crew; otherwise it goes on its own
+  // so it can fill an open day instead of waiting for nothing
+  const waitsOnOthers = (g) => groups.some((o) => o.crewId !== g.crewId && o.max !== null && g.min !== null && o.max < g.min);
+  for (const t of free) {
+    const crewId = crewOf(t);
+    const same = groups.filter((g) => g.crewId === crewId && !waitsOnOthers(g)).sort((a, b) => b.max - a.max)[0];
+    if (same) same.types.push(t);
+    else groups.push({ crewId, types: [t], min: null, max: null });
+  }
+
+  return groups.map((g) => ({ crewId: g.crewId, types: g.types.sort((x, y) => order(x) - order(y)) }));
+}
+
+// ── laying out the lines ──────────────────────────────────────────────
+
 function byLineOrder(a, b) {
   const pa = a.queuePos ?? Infinity;
   const pb = b.queuePos ?? Infinity;
   if (pa !== pb) return pa - pb;
-  return String(a.wonAt || "").localeCompare(String(b.wonAt || ""));
+  const ra = phaseRange(a.types)?.min ?? -1;
+  const rb = phaseRange(b.types)?.min ?? -1;
+  return ra - rb;
 }
 
-// Lay out every crew's lane.
-//   crews:    [{ id, name, kind, workDays: [0-6], offDays: [date], trades: [type] }]
-//   leads:    lead rows in won/scheduled/progress, each with crewId,
-//             queuePos, scheduleLocked, startDate, stage, job, revenue, ...
-//   today:    business-local "YYYY-MM-DD"
-//   earliest: first day an unlocked job may start (today, or tomorrow once
-//             the morning's gone)
-//   horizon:  how many of a crew's work days to check for open days
-// Returns { slots: { [leadId]: slot }, crews: { [crewId]: lane } }.
-export function buildSchedule({ crews, leads, today, earliest = today, pace = {}, horizon = 15 }) {
+// how many work days a piece takes: a person's number for the piece, else
+// (for a job that's all one piece) the job's own number / pace estimate,
+// else the flat defaults for each kind of work in the piece added up
+export function pieceDays(piece, lead, siblingsCount, pace = {}) {
+  if (piece.days > 0) return piece.days;
+  if (siblingsCount <= 1) {
+    if (lead.actualWorkDays > 0) return lead.actualWorkDays;
+    if (piece.types.length <= 1) return estimateJobDays(lead, pace);
+  }
+  return piece.types.reduce((sum, t) => sum + (DEFAULT_DAYS_BY_TYPE[t] ?? DEFAULT_DAYS_BY_TYPE.other), 0);
+}
+
+// Lay out every crew's line.
+//   crews:   [{ id, name, kind, workDays: [0-6], offDays: [date], trades }]
+//   pieces:  [{ id, leadId, types, crewId, queuePos, startDate, locked,
+//              days, startedAt, doneAt }]
+//   leads:   the jobs those pieces belong to (stage, job, revenue, ...)
+//   today / earliest: "YYYY-MM-DD"; nothing unconfirmed starts before earliest
+// Each crew's lane:
+//   1. pieces already started keep their days (an overrun keeps holding today)
+//   2. locked pieces keep their date; everything else flows around them
+//   3. the rest go in line order, each at the earliest run of free work days
+//      long enough for it, and never before the job's earlier pieces finish
+// Returns { slots: { [pieceId]: slot }, crews: { [crewId]: lane } }.
+export function buildSchedule({ crews, pieces, leads, today, earliest = today, pace = {}, horizon = 15 }) {
+  const leadById = Object.fromEntries(leads.map((l) => [l.id, l]));
+  const crewById = Object.fromEntries(crews.map((c) => [c.id, c]));
+  const live = pieces.filter((p) => {
+    const lead = leadById[p.leadId];
+    return lead && SCHEDULE_STAGES.has(lead.stage) && !p.doneAt && crewById[p.crewId];
+  });
+  const siblingsOf = {};
+  for (const p of live) (siblingsOf[p.leadId] ||= []).push(p);
+  const allSiblings = {};
+  for (const p of pieces) (allSiblings[p.leadId] ||= []).push(p);
+
+  const isWork = Object.fromEntries(crews.map((c) => [c.id, workdayFn(c)]));
+  const occupied = Object.fromEntries(crews.map((c) => [c.id, new Map()]));
   const slots = {};
-  const lanes = {};
 
-  for (const crew of crews) {
-    const isWork = workdayFn(crew);
-    const occupied = new Map(); // date -> leadId
-    const mine = leads.filter((l) => l.crewId === crew.id && SCHEDULE_STAGES.has(l.stage));
-    const days = (l) => Math.max(1, Math.ceil(estimateJobDays(l, pace)));
+  const days = (p) => Math.max(1, Math.ceil(pieceDays(p, leadById[p.leadId], (allSiblings[p.leadId] || []).length, pace)));
 
-    const place = (lead, workdays, extra) => {
-      let conflictWith = null;
-      for (const d of workdays) {
-        if (d < today) continue;
-        const other = occupied.get(d);
-        if (other && other !== lead.id) conflictWith ||= other;
-        else occupied.set(d, lead.id);
-      }
-      slots[lead.id] = {
-        leadId: lead.id,
-        crewId: crew.id,
-        start: workdays[0],
-        end: workdays[workdays.length - 1],
-        days: workdays.length,
-        workdays,
-        locked: !!lead.scheduleLocked,
-        stage: lead.stage,
-        conflictWith,
-        ...extra,
-      };
+  const place = (piece, workdays, extra) => {
+    const occ = occupied[piece.crewId];
+    let conflictWith = null;
+    for (const d of workdays) {
+      if (d < today) continue;
+      const other = occ.get(d);
+      if (other && other !== piece.id) conflictWith ||= other;
+      else occ.set(d, piece.id);
+    }
+    slots[piece.id] = {
+      pieceId: piece.id,
+      leadId: piece.leadId,
+      crewId: piece.crewId,
+      types: piece.types,
+      label: workLabel(piece.types),
+      start: workdays[0],
+      end: workdays[workdays.length - 1],
+      days: workdays.length,
+      workdays,
+      locked: !!piece.locked,
+      started: !!piece.startedAt,
+      conflictWith,
+      preds: predecessorsOf(piece, siblingsOf[piece.leadId] || []).map((s) => s.id),
+      ...extra,
     };
+  };
 
-    // 1. jobs on site now
-    for (const lead of mine.filter((l) => l.stage === "progress")) {
-      const start = lead.startDate && lead.startDate <= today ? lead.startDate : today;
-      let wd = takeWorkdays(isWork, start, days(lead));
-      const overrun = wd[wd.length - 1] < today;
-      if (overrun) wd = [...wd.filter((d) => d < today), nextWorkday(isWork, today)];
-      place(lead, wd, { overrun });
+  // 1. on site now
+  for (const p of live.filter((p) => p.startedAt)) {
+    const work = isWork[p.crewId];
+    const start = p.startDate && p.startDate <= today ? p.startDate : today;
+    let wd = takeWorkdays(work, start, days(p));
+    const overrun = wd[wd.length - 1] < today;
+    if (overrun) wd = [...wd.filter((d) => d < today), nextWorkday(work, today)];
+    place(p, wd, { overrun });
+  }
+
+  // 2. locked dates, earliest first
+  const locked = live
+    .filter((p) => !p.startedAt && p.locked && isDateKey(p.startDate))
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+  for (const p of locked) {
+    const late = p.startDate < today;
+    place(p, takeWorkdays(isWork[p.crewId], late ? today : p.startDate, days(p)), { late });
+  }
+
+  // 3. the line: lowest place in line first, but a piece only goes once the
+  // pieces it waits on have a spot (their finish sets its earliest start)
+  const waiting = live.filter((p) => !slots[p.id]).sort(byLineOrder);
+  while (waiting.length) {
+    let i = waiting.findIndex((p) => predecessorsOf(p, siblingsOf[p.leadId] || []).every((q) => slots[q.id]));
+    if (i === -1) i = 0;
+    const p = waiting.splice(i, 1)[0];
+    const work = isWork[p.crewId];
+    const occ = occupied[p.crewId];
+    let from = earliest;
+    for (const q of predecessorsOf(p, siblingsOf[p.leadId] || [])) {
+      if (slots[q.id]) from = from > addDays(slots[q.id].end, 1) ? from : addDays(slots[q.id].end, 1);
     }
-
-    // 2. locked dates, earliest first. One whose date already passed without
-    // the job starting is treated as starting today, and flagged late
-    const locked = mine
-      .filter((l) => QUEUE_STAGES.has(l.stage) && l.scheduleLocked && isDateKey(l.startDate))
-      .sort((a, b) => a.startDate.localeCompare(b.startDate));
-    for (const lead of locked) {
-      const late = lead.startDate < today;
-      place(lead, takeWorkdays(isWork, late ? today : lead.startDate, days(lead)), { late });
-    }
-
-    // 3. the line, in order, each at the earliest run of free days that fits
-    const line = mine.filter((l) => QUEUE_STAGES.has(l.stage) && !(l.scheduleLocked && isDateKey(l.startDate))).sort(byLineOrder);
-    for (const lead of line) {
-      const n = days(lead);
-      let from = nextWorkday(isWork, earliest);
-      let wd = null;
-      for (let guard = 0; guard < 1000; guard++) {
-        const candidate = takeWorkdays(isWork, from, n);
-        if (candidate.every((d) => !occupied.has(d))) {
-          wd = candidate;
-          break;
-        }
-        from = nextWorkday(isWork, addDays(from, 1));
+    from = nextWorkday(work, from);
+    const n = days(p);
+    let wd = null;
+    for (let guard = 0; guard < 1000; guard++) {
+      const candidate = takeWorkdays(work, from, n);
+      if (candidate.every((d) => !occ.has(d))) {
+        wd = candidate;
+        break;
       }
-      place(lead, wd || takeWorkdays(isWork, from, n), {});
+      from = nextWorkday(work, addDays(from, 1));
     }
+    place(p, wd || takeWorkdays(work, from, n), {});
+  }
 
-    // what the lane looks like from here on
-    const window = takeWorkdays(isWork, today, horizon);
+  // a piece booked (locked or started) before the work it depends on is done
+  for (const slot of Object.values(slots)) {
+    const blocker = slot.preds.map((id) => slots[id]).find((q) => q && q.end >= slot.start);
+    slot.orderProblem = blocker ? blocker.pieceId : null;
+  }
+
+  const lanes = {};
+  for (const crew of crews) {
+    const occ = occupied[crew.id];
+    const window = takeWorkdays(isWork[crew.id], today, horizon);
     // today's already decided by the time anyone reads this; open days that
     // can still be filled start at `earliest`
-    const openDays = window.filter((d) => d >= earliest && !occupied.has(d));
-    const booked = [...occupied.keys()].filter((d) => d >= today).sort();
+    const openDays = window.filter((d) => d >= earliest && !occ.has(d));
+    const booked = [...occ.keys()].filter((d) => d >= today).sort();
     const order = Object.values(slots)
       .filter((s) => s.crewId === crew.id)
-      .sort((a, b) => a.start.localeCompare(b.start) || byLineOrder(leadOf(leads, a.leadId), leadOf(leads, b.leadId)))
-      .map((s) => s.leadId);
+      .sort((a, b) => a.start.localeCompare(b.start) || byLineOrder(pieceOf(pieces, a.pieceId), pieceOf(pieces, b.pieceId)))
+      .map((s) => s.pieceId);
     order.forEach((id, i) => (slots[id].position = i + 1));
-
     lanes[crew.id] = {
       crewId: crew.id,
       order,
@@ -366,32 +535,25 @@ export function buildSchedule({ crews, leads, today, earliest = today, pace = {}
       window,
       bookedThrough: booked.length ? booked[booked.length - 1] : null,
       daysBooked: booked.length,
-      byDay: Object.fromEntries(window.map((d) => [d, occupied.get(d) || null])),
     };
   }
 
   return { slots, crews: lanes };
 }
 
-function leadOf(leads, id) {
-  return leads.find((l) => l.id === id) || {};
+function pieceOf(pieces, id) {
+  return pieces.find((p) => p.id === id) || {};
 }
 
-// Which crew should take a freshly won job, so nobody has to decide:
+// Which crew does this kind of work, so nobody has to decide:
 //   1. an in-house crew you've told does this trade
 //   2. a sub you've handed this trade to
 //   3. an in-house crew that takes anything (no trades picked)
 //   4. the first in-house crew
-// Ties go to whichever crew is free soonest.
-export function pickCrew(lead, crews, lanes = {}) {
+// Ties go to `preferId` if it's one of them (so an existing piece doesn't
+// hop between two equal crews), else whichever crew is free soonest.
+export function crewForType(type, crews, lanes = {}, preferId = null) {
   if (!crews.length) return null;
-  const type = jobTypeOf(lead);
-  const freeSoonest = (list) =>
-    [...list].sort((a, b) => {
-      const fa = lanes[a.id]?.bookedThrough || "";
-      const fb = lanes[b.id]?.bookedThrough || "";
-      return fa.localeCompare(fb);
-    })[0];
   const inhouse = crews.filter((c) => c.kind === "inhouse");
   const named = (c) => c.trades && c.trades.includes(type);
   const tiers = [
@@ -399,6 +561,15 @@ export function pickCrew(lead, crews, lanes = {}) {
     crews.filter((c) => c.kind === "sub" && named(c)),
     inhouse.filter((c) => !c.trades || c.trades.length === 0),
   ];
-  for (const tier of tiers) if (tier.length) return freeSoonest(tier).id;
+  for (const tier of tiers) {
+    if (!tier.length) continue;
+    if (preferId && tier.some((c) => c.id === preferId)) return preferId;
+    return [...tier].sort((a, b) => (lanes[a.id]?.bookedThrough || "").localeCompare(lanes[b.id]?.bookedThrough || ""))[0].id;
+  }
   return (inhouse[0] || crews[0]).id;
+}
+
+// the crew for a whole job's main kind of work
+export function pickCrew(lead, crews, lanes = {}) {
+  return crewForType(jobTypeOf(lead), crews, lanes);
 }

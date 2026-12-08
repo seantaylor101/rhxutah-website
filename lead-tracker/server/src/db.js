@@ -203,6 +203,31 @@ if (!existingColumns.has("crewLocked")) {
   db.exec(`ALTER TABLE leads ADD COLUMN crewLocked INTEGER NOT NULL DEFAULT 0`);
 }
 
+// Each won job is split into pieces, one per crew visit (a Hardie siding +
+// gutters job is a siding piece for the siding sub and a gutters piece for
+// the in-house crew). Pieces are what wait in a crew's line. types: JSON
+// work-type keys in this visit (shared/schedule.js). startDate/endDate are
+// written by the scheduler; locked = a person set or confirmed the date;
+// crewLocked = a person picked the crew; days = a person's day count.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS job_pieces (
+    id TEXT PRIMARY KEY,
+    leadId TEXT NOT NULL,
+    types TEXT NOT NULL DEFAULT '[]',
+    crewId TEXT,
+    crewLocked INTEGER NOT NULL DEFAULT 0,
+    queuePos REAL,
+    startDate TEXT,
+    endDate TEXT,
+    locked INTEGER NOT NULL DEFAULT 0,
+    days REAL,
+    startedAt TEXT,
+    doneAt TEXT,
+    createdAt TEXT NOT NULL
+  );
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_job_pieces_leadId ON job_pieces (leadId)`);
+
 // one row per crew. kind: 'inhouse' | 'sub'. workDays: JSON [0-6] (0 = Sun).
 // trades: JSON job-type keys it takes (shared/schedule.js JOB_TYPES; empty
 // on an in-house crew = takes anything). offDays: JSON ["YYYY-MM-DD"] for
