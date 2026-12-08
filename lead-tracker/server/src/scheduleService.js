@@ -178,7 +178,11 @@ function materialsSorted(lead) {
   return Object.values(d.materialsByPayee || {}).some((m) => m.ordered || m.subProviding);
 }
 
-export function buildNeeds({ crewList, leads, slots, lanes, today }) {
+// Sean does the scheduling, so the PM (viewer) isn't asked to: his list
+// keeps only what happens on site, "did it start?" and materials
+const VIEWER_NEED_KINDS = new Set(["start", "materials"]);
+
+export function buildNeeds({ crewList, leads, slots, lanes, today, role = "owner" }) {
   const byId = Object.fromEntries(leads.map((l) => [l.id, l]));
   const crewName = Object.fromEntries(crewList.map((c) => [c.id, c.name]));
   const soon = addDays(today, 7);
@@ -241,6 +245,12 @@ export function buildNeeds({ crewList, leads, slots, lanes, today }) {
       title: `${crew.name} has ${lane.openDays.length} open day${lane.openDays.length === 1 ? "" : "s"} in the next 3 weeks`,
       detail: "Nothing in line fits there yet. Close a bid, pull a job forward, or plan shop work.",
     });
+  }
+
+  if (role !== "owner") {
+    const kept = needs.filter((n) => VIEWER_NEED_KINDS.has(n.kind));
+    needs.length = 0;
+    needs.push(...kept);
   }
 
   // one card per job: its most urgent item leads, the rest ride along as

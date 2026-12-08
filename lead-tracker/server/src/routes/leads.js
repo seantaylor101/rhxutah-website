@@ -460,7 +460,7 @@ router.patch("/:id", requireAuth("owner"), (req, res) => {
   if (updates.manager === "Dave" && row.stage === "won") {
     sendPushToRole("viewer", {
       title: "Lead won!",
-      body: `${row.name} has been won and tagged to you. Please contact the salesman and the customer and schedule the work ASAP.`,
+      body: `${row.name} has been won and tagged to you. Sean handles the scheduling; it'll show on the Schedule once it's set.`,
       leadId: row.id,
     }).catch((err) => console.error("won push notify failed:", err.message));
   }

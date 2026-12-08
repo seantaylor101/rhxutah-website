@@ -298,6 +298,7 @@ Every won job lines up automatically; nobody has to schedule it. Logic lives in
 - The server writes the chosen dates back to `leads.startDate`, so the board, Job Calendar and the
   PM's morning/evening pushes all see the same dates. It re-runs after every relevant change and
   every 5 minutes, which is also what slides unconfirmed jobs forward as days pass.
-- **Needs you:** one card per job, most urgent first: overlapping locked dates, a confirmed job
+- **Needs you:** one card per job, most urgent first (the PM only sees "Started?" and materials;
+  scheduling is Sean's): overlapping locked dates, a confirmed job
   whose day came (Started?), customers to text a date to (within 7 days), materials not ordered,
   and open days for an in-house crew in the next 3 weeks.

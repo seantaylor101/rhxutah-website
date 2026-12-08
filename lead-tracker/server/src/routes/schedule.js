@@ -20,7 +20,7 @@ import { isDateKey, QUEUE_STAGES, estimateJobDays } from "../../../shared/schedu
 // crews is owner-only.
 const router = Router();
 
-function snapshot() {
+function snapshot(role = "owner") {
   const s = rescheduleAll();
   const byId = Object.fromEntries(s.leads.map((l) => [l.id, l]));
   const jobs = Object.values(s.slots)
@@ -44,12 +44,12 @@ function snapshot() {
     earliest: s.earliest,
     crews: s.crewList.map((c) => ({ ...c, lane: s.lanes[c.id] })),
     jobs,
-    needs: buildNeeds({ crewList: s.crewList, leads: s.leads, slots: s.slots, lanes: s.lanes, today: s.today }),
+    needs: buildNeeds({ crewList: s.crewList, leads: s.leads, slots: s.slots, lanes: s.lanes, today: s.today, role }),
   };
 }
 
 router.get("/", requireAuth("viewer"), (req, res) => {
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 // ── crews ─────────────────────────────────────────────────────────────
@@ -59,7 +59,7 @@ router.post("/crews", requireAuth("owner"), (req, res) => {
   if (!result.ok) return res.status(400).json({ error: result.error });
   createCrew(result.value);
   releaseAutoCrews();
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 router.patch("/crews/:id", requireAuth("owner"), (req, res) => {
@@ -72,7 +72,7 @@ router.patch("/crews/:id", requireAuth("owner"), (req, res) => {
     db.prepare(`UPDATE crews SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({ ...result.value, id: row.id });
   }
   if ("trades" in result.value || "kind" in result.value) releaseAutoCrews();
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 // its jobs go back through the automatic crew pick, keeping their place in line
@@ -85,7 +85,7 @@ router.delete("/crews/:id", requireAuth("owner"), (req, res) => {
   }
   db.prepare(`UPDATE leads SET crewId = NULL, crewLocked = 0 WHERE crewId = ?`).run(crew.id);
   db.prepare(`DELETE FROM crews WHERE id = ?`).run(crew.id);
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 // rain day / day off / sub booked elsewhere: { date, off: true|false }
@@ -98,7 +98,7 @@ router.post("/crews/:id/off-days", requireAuth("viewer"), (req, res) => {
   // keep the list from growing forever: old days off don't matter anymore
   const kept = crew.offDays.filter((d) => d !== date && d >= today);
   setCrewOffDays(crew.id, off === false ? kept : [...kept, date]);
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 // ── jobs in line ──────────────────────────────────────────────────────
@@ -150,7 +150,7 @@ router.post("/jobs/:id/move", requireAuth("viewer"), (req, res) => {
       })();
     }
   }
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 // { crewId?, locked?, startDate?, days? }
@@ -207,7 +207,7 @@ router.patch("/jobs/:id", requireAuth("viewer"), (req, res) => {
   if (toScheduled) {
     logMove({ type: "lead", entityId: row.id, entityName: row.name, fromStage: "won", toStage: "scheduled", role: req.role });
   }
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 // the crew got going: on to In Progress, with today as the real start
@@ -220,7 +220,7 @@ router.post("/jobs/:id/started", requireAuth("viewer"), (req, res) => {
     `UPDATE leads SET stage = 'progress', startDate = @startDate, scheduleLocked = 1, scheduledAt = COALESCE(scheduledAt, @now), paidAt = NULL WHERE id = @id`
   ).run({ id: row.id, startDate: localDateKey(), now });
   logMove({ type: "lead", entityId: row.id, entityName: row.name, fromStage: row.stage, toStage: "progress", role: req.role });
-  res.json(snapshot());
+  res.json(snapshot(req.role));
 });
 
 export default router;

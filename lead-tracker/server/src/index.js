@@ -28,7 +28,6 @@ import { startBackupScheduler, recordActivity } from "./backupService.js";
 import { startGoalReminderScheduler } from "./goalReminders.js";
 import { startAppointmentReminderScheduler } from "./appointmentReminders.js";
 import { startAppointmentDigestScheduler } from "./appointmentDigest.js";
-import { startScheduleReminderScheduler } from "./scheduleReminders.js";
 import { startJobDigestScheduler } from "./jobDigest.js";
 import { startEditReviewScheduler } from "./editReview.js";
 
@@ -94,7 +93,6 @@ startBackupScheduler();
 startGoalReminderScheduler();
 startAppointmentReminderScheduler();
 startAppointmentDigestScheduler();
-startScheduleReminderScheduler();
 startJobDigestScheduler();
 startEditReviewScheduler();
 startDriveSweepScheduler();
