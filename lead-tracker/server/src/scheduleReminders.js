@@ -1,20 +1,10 @@
 import { db } from "./db.js";
 import { sendPushToRole } from "./pushService.js";
 import { createNotification } from "./notifications.js";
-import { BUSINESS_TZ } from "./businessTime.js";
+import { BUSINESS_TZ, localDateKey } from "./businessTime.js";
+import { addDays } from "../../shared/schedule.js";
 
 const SWEEP_MS = 5 * 60 * 1000;
-
-function localDateKey(date) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: BUSINESS_TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
-  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return `${map.year}-${map.month}-${map.day}`;
-}
 
 // see appointmentDigest.js's localHour for why the % 24 guard is here
 function localHour(date) {
@@ -35,13 +25,18 @@ function writeSetting(key, value) {
   ).run({ key, value });
 }
 
-// Won jobs still sitting in "won" instead of moved to "scheduled" — skipped
-// when Sean is the tagged manager, since scheduling those is his job, not
-// something Dave needs a reminder about.
+// Every won job gets a start date automatically now (see scheduleService.js),
+// so "unscheduled" isn't a thing anymore. What still needs a person is
+// telling the customer: won jobs starting within a week whose date hasn't
+// been confirmed (locked) yet. Skipped when Sean is the tagged manager,
+// since those calls are his, not something Dave needs a reminder about.
 function unscheduledWonLeads() {
+  const soon = addDays(localDateKey(new Date()), 7);
   return db
-    .prepare(`SELECT * FROM leads WHERE stage = 'won' AND archived = 0 AND (manager IS NULL OR manager != 'Sean')`)
-    .all();
+    .prepare(
+      `SELECT * FROM leads WHERE stage = 'won' AND archived = 0 AND scheduleLocked = 0 AND startDate IS NOT NULL AND startDate <= ? AND (manager IS NULL OR manager != 'Sean') ORDER BY startDate`
+    )
+    .all(soon);
 }
 
 // Once-a-day push (plus a matching in-app alert) to the PM, starting at 7am
@@ -63,8 +58,8 @@ export async function sendDueScheduleReminders() {
   const leads = unscheduledWonLeads();
   if (leads.length === 0) return;
 
-  const title = `${leads.length} won job${leads.length === 1 ? "" : "s"} need${leads.length === 1 ? "s" : ""} scheduling`;
-  const body = leads.map((l) => `${l.name}${l.job ? ` (${l.job})` : ""}`).join("\n");
+  const title = `${leads.length} customer${leads.length === 1 ? "" : "s"} to confirm a start date with`;
+  const body = leads.map((l) => `${l.name}${l.job ? ` (${l.job})` : ""}: ${l.startDate}`).join("\n");
 
   try {
     createNotification({ title, body, role: "viewer" });

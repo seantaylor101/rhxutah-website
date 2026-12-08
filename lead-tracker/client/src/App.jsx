@@ -15,6 +15,13 @@ import { pushSupported, getPushSubscription, enablePush, disablePush, syncPushSu
 import MeasureScreen from "./measure/MeasureScreen.jsx";
 import EmployeeApp from "./payroll/EmployeeApp.jsx";
 import PayrollScreen from "./payroll/PayrollScreen.jsx";
+import { ScheduleView, UpNextTile, relDay } from "./schedule/ScheduleView.jsx";
+import {
+  jobTypeOf,
+  businessDaysBetween,
+  resolveWorkDays,
+  estimateJobDays,
+} from "../../shared/schedule.js";
 
 // Self-contained icons (no external icon library) so nothing outside this file has to load.
 function Icon({ children, size = 16, color = "currentColor", strokeWidth = 2, ...rest }) {
@@ -340,38 +347,9 @@ const METRIC_SOURCE_GROUPS = [
   { key: "other", label: "Other", match: (l) => l.source === "other" },
 ];
 
-// weekdays from start through end, inclusive of both endpoints — matches how
-// overhead is billed (a 5-day work week), so "build pace" and job-cost math
-// agree on what a "day" means
-// startDate and completedAt are both meant as plain calendar dates (no
-// time-of-day), and are always stored/edited as UTC midnight — so compare
-// them using UTC day boundaries, not the browser's local timezone. Mixing
-// the two (e.g. truncating with local setHours) silently shifts the count
-// by a day for anyone west of UTC, which is most of the US.
-function businessDaysBetween(startIso, endIso) {
-  const start = new Date(startIso);
-  const end = new Date(endIso);
-  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return null;
-  start.setUTCHours(0, 0, 0, 0);
-  end.setUTCHours(0, 0, 0, 0);
-  let count = 0;
-  const cur = new Date(start);
-  while (cur <= end) {
-    const dow = cur.getUTCDay();
-    if (dow !== 0 && dow !== 6) count++;
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return count;
-}
-
-// the calculated calendar-day span is just a starting point — a job can
-// finish in less (or more) actual work than the days it happened to span,
-// so an explicit override always wins when one's been set
-function resolveWorkDays(lead) {
-  if (lead.actualWorkDays != null) return lead.actualWorkDays;
-  if (!lead.startDate || !lead.completedAt) return null;
-  return businessDaysBetween(lead.startDate, lead.completedAt);
-}
+// businessDaysBetween / resolveWorkDays / jobTypeOf / estimateJobDays live
+// in shared/schedule.js, so the server's auto-scheduler and these screens
+// agree on how long a job takes
 
 // inverse of businessDaysBetween: the calendar date `totalDays` business
 // days after (and including) startIso — e.g. a 3-day job starting Friday
@@ -388,48 +366,6 @@ function addBusinessDays(startIso, totalDays) {
   return d.toISOString().slice(0, 10);
 }
 
-// keyword -> job-type category, first match wins. Covers this business's
-// actual services (rhxutah.com: seamless gutters, siding, stucco,
-// in-ground drainage, permanent holiday lighting) plus roof/deck/window
-// work that shows up in job descriptions even without their own landing
-// pages. "job" is free text ("e.g. Gutters, Lehi"), so this is a substring
-// match, not an exact one.
-const JOB_TYPE_RULES = [
-  { key: "gutters", match: /gutter/i },
-  { key: "siding", match: /siding|hardie/i },
-  { key: "stucco", match: /stucco/i },
-  { key: "drainage", match: /drain/i },
-  { key: "lighting", match: /\blight/i },
-  { key: "roof", match: /roof/i },
-  { key: "deck", match: /\bdeck/i },
-  { key: "windows", match: /window/i },
-];
-
-function jobTypeOf(jobText) {
-  const rule = JOB_TYPE_RULES.find((r) => r.match.test(jobText || ""));
-  return rule ? rule.key : "other";
-}
-
-// starting-assumption workday counts by job type — flat, not scaled by
-// revenue like the data-driven estimate below is — used only until a type
-// has at least 2 completed jobs of its own to pace off of. Ballpark
-// residential-exterior-trade durations for a single crew; siding's number
-// is Sean's own stated real-world pace (a full re-side generally runs
-// about a week to a week and a half), not a generic online figure, since
-// the whole point is that your own numbers beat a generic calculator the
-// moment you have any — these are just a placeholder until you do.
-const DEFAULT_DAYS_BY_TYPE = {
-  gutters: 1,
-  siding: 7,
-  stucco: 4,
-  drainage: 2,
-  lighting: 1,
-  roof: 2,
-  deck: 5,
-  windows: 2,
-  other: 3,
-};
-
 // a scheduled job on the calendar shows its known actual span once
 // completed, or — before then — a projected one. Prefers the same
 // workdays-per-$1,000 build-pace figure the Final Report modal uses to
@@ -445,19 +381,7 @@ function projectedJobSpan(lead, allMetrics) {
   if (lead.completedAt) {
     return { start, end: lead.completedAt.slice(0, 10), projected: false };
   }
-  const manualDays = resolveWorkDays(lead);
-  let estDays;
-  if (manualDays != null) {
-    estDays = manualDays;
-  } else {
-    const revenue = lead.revenue || 0;
-    const type = jobTypeOf(lead.job);
-    const typeStats = allMetrics.avgDaysPerThousandByType?.[type];
-    estDays =
-      typeStats && typeStats.sample >= 2 && revenue > 0
-        ? Math.max(1, Math.round(typeStats.value * (revenue / 1000)))
-        : DEFAULT_DAYS_BY_TYPE[type];
-  }
+  const estDays = estimateJobDays(lead, allMetrics.avgDaysPerThousandByType || {});
   return { start, end: addBusinessDays(start, estDays), projected: true };
 }
 
@@ -1327,7 +1251,7 @@ function App() {
   const [error, setError] = useState("");
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [showLeadSearch, setShowLeadSearch] = useState(false);
-  const [view, setView] = useState("dashboard"); // 'dashboard' | 'goals' | 'metrics' | 'board' | 'archive' | 'warranty' | 'contacts' | 'calendar' | 'appointments'
+  const [view, setView] = useState("dashboard"); // 'dashboard' | 'goals' | 'metrics' | 'board' | 'archive' | 'warranty' | 'contacts' | 'calendar' | 'appointments' | 'schedule'
   const [warrantyRequests, setWarrantyRequests] = useState([]);
   const [contacts, setContacts] = useState([]);
   const [showLookback, setShowLookback] = useState(false);
@@ -1366,6 +1290,24 @@ function App() {
   const [warrantyLoaded, setWarrantyLoaded] = useState(false);
   const [warrantyAlertDelayElapsed, setWarrantyAlertDelayElapsed] = useState(false);
   const [managerPromptLead, setManagerPromptLead] = useState(null);
+  // "Anderson is #3 in line for My Crew, starts Tue": shown right after a
+  // win so it's obvious the job's already on the schedule, no step to do
+  const [placedToast, setPlacedToast] = useState(null);
+  const announcePlacement = (id) => {
+    api
+      .getSchedule()
+      .then((d) => {
+        const job = d.jobs.find((j) => j.leadId === id);
+        const crew = job && d.crews.find((c) => c.id === job.crewId);
+        if (job && crew) setPlacedToast({ id, name: job.name, crew: crew.name, position: job.position, start: job.start, today: d.today });
+      })
+      .catch(() => {});
+  };
+  useEffect(() => {
+    if (!placedToast) return;
+    const t = setTimeout(() => setPlacedToast(null), 9000);
+    return () => clearTimeout(t);
+  }, [placedToast]);
   const [payeesPromptLead, setPayeesPromptLead] = useState(null);
   const [showMissingInfoAlert, setShowMissingInfoAlert] = useState(false);
   const bootHtmlRef = useRef(null);
@@ -1878,7 +1820,10 @@ function App() {
       // just marked won — prompt for who's managing the job (skippable);
       // also what decides whether Dave gets the "Lead won!" push, see
       // saveJobManager below
-      if (!revert && stage === "won") setManagerPromptLead(updated);
+      if (!revert && stage === "won") {
+        setManagerPromptLead(updated);
+        announcePlacement(id);
+      }
       // just scheduled — prompt to add any subs/PM being paid on this job
       // and what they're owed (skippable); owner-only, same as every other
       // payment action
@@ -1937,6 +1882,7 @@ function App() {
       if (step === "jobWon" && done && updated.stage === "won") {
         setActiveStage("won");
         setManagerPromptLead(updated);
+        announcePlacement(id);
       }
     } catch {
       setError("Couldn't save that checklist item — try again.");
@@ -2545,6 +2491,10 @@ function App() {
                 <Home size={20} color={COLORS.heroRed} strokeWidth={2} />
                 <span style={headerTileLabel}>Dashboard</span>
               </button>
+              <button onClick={() => setView("schedule")} style={headerTile} aria-label="Schedule">
+                <Calendar size={20} color={COLORS.heroRed} strokeWidth={2} />
+                <span style={headerTileLabel}>Schedule</span>
+              </button>
               <button onClick={() => setView("archive")} style={headerTile} aria-label="Activity">
                 <History size={20} color={COLORS.heroRed} strokeWidth={2} />
                 <span style={headerTileLabel}>Activity</span>
@@ -2588,6 +2538,8 @@ function App() {
                     ? "Performance Metrics"
                     : view === "calendar"
                     ? "Job Calendar"
+                    : view === "schedule"
+                    ? "Schedule"
                     : view === "appointments"
                     ? "Appointments"
                     : view === "archive"
@@ -2616,9 +2568,18 @@ function App() {
           onOpenBoard={() => setView("board")}
           onOpenWarranty={() => setView("warranty")}
           onOpenCalendar={() => setView("calendar")}
+          onOpenSchedule={() => setView("schedule")}
           onOpenAppointments={() => setView("appointments")}
           onOpenLead={navigateToLead}
           onOpenLeadProfile={(id) => {
+            navigateToLead(id);
+            setProfileLeadId(id);
+          }}
+        />
+      ) : view === "schedule" ? (
+        <ScheduleView
+          editable={editable}
+          onOpenLead={(id) => {
             navigateToLead(id);
             setProfileLeadId(id);
           }}
@@ -2959,6 +2920,32 @@ function App() {
           onOpenLead={navigateToLead}
           onOpenWarranty={openWarrantyFromCalendar}
         />
+      )}
+
+      {placedToast && (
+        <div style={placedToastStyle} role="status">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 15 }}>
+              ✓ {placedToast.name} is #{placedToast.position} in line
+            </div>
+            <div style={{ fontFamily: FONT_UTIL, fontSize: 13, opacity: 0.85, marginTop: 2 }}>
+              {placedToast.crew} · starts {relDay(placedToast.start, placedToast.today)} (projected)
+            </div>
+          </div>
+          <button
+            onClick={() => {
+              setPlacedToast(null);
+              setManagerPromptLead(null);
+              setView("schedule");
+            }}
+            style={{ background: "#fff", color: COLORS.ink, border: "none", borderRadius: 8, padding: "8px 12px", fontFamily: FONT_BODY, fontWeight: 700, fontSize: 13, cursor: "pointer", flexShrink: 0 }}
+          >
+            See it
+          </button>
+          <button onClick={() => setPlacedToast(null)} style={{ ...iconBtnGhost, color: "#fff" }} aria-label="Dismiss">
+            <X size={16} color="#fff" />
+          </button>
+        </div>
       )}
 
       {showAdd && <AddLeadModal onAdd={addLead} onClose={() => setShowAdd(false)} contacts={contacts} />}
@@ -4616,6 +4603,7 @@ function DashboardView({
   onOpenBoard,
   onOpenWarranty,
   onOpenCalendar,
+  onOpenSchedule,
   onOpenAppointments,
   onOpenLead,
   leads,
@@ -4641,6 +4629,8 @@ function DashboardView({
 
   return (
     <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+      <UpNextTile onOpen={onOpenSchedule} />
+
       {editable && (
         <DashboardTile onClick={onOpenGoals} icon={<Target size={16} color={COLORS.accent} />} title="Goals" big>
           {hasGoal && plan ? (
@@ -8465,6 +8455,11 @@ function LeadTicket({
             {!editingStart ? (
               <span style={{ fontFamily: FONT_UTIL, fontSize: 13.5, color: lead.startDate ? "#4A463D" : "#B8482E" }}>
                 {lead.startDate ? fmtDate(lead.startDate) : "not set"}
+                {lead.startDate && (lead.stage === "won" || lead.stage === "scheduled") && (
+                  <span style={{ marginLeft: 6, fontSize: 11.5, fontWeight: 700, color: lead.scheduleLocked ? COLORS.scheduled : COLORS.muted }}>
+                    {lead.scheduleLocked ? "· locked" : "· auto, moves with the line"}
+                  </span>
+                )}
               </span>
             ) : (
               <>
@@ -13218,6 +13213,24 @@ const backupRestoreBtn = {
   fontFamily: FONT_BODY,
   fontWeight: 600,
   cursor: "pointer",
+};
+
+const placedToastStyle = {
+  position: "fixed",
+  top: 12,
+  left: "50%",
+  transform: "translateX(-50%)",
+  width: "calc(100% - 24px)",
+  maxWidth: 480,
+  zIndex: 60,
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "12px 14px",
+  borderRadius: 12,
+  background: COLORS.accent,
+  color: "#fff",
+  boxShadow: "0 6px 24px rgba(36,41,38,0.25)",
 };
 
 const modalOverlay = {

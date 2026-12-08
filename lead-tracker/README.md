@@ -277,3 +277,27 @@ immediate cutoff, also rotate `SESSION_SECRET`, which invalidates every existing
 | GET    | /api/measure/lead/:leadId/export.zip | viewer | photos + measurement.json in one zip |
 | GET    | /api/activity/log | viewer | lead/warranty stage-move history            |
 | GET    | /api/activity/access | owner | project-manager (viewer) app-open history |
+
+## Crew schedule ("Up Next")
+
+Every won job lines up automatically; nobody has to schedule it. Logic lives in
+`shared/schedule.js` (pure, tested in `schedule.test.js`), persistence in
+`server/src/scheduleService.js`, API in `server/src/routes/schedule.js`, screen in
+`client/src/schedule/ScheduleView.jsx`.
+
+- **Crews** (`crews` table): each is `inhouse` or `sub`, with its own work days, days off and
+  trades. Each crew is its own lane, so a sub's schedule never moves the in-house crew's.
+  Created with one default in-house crew, "My Crew" (Mon–Fri, takes everything).
+- **Who gets a job:** an in-house crew that lists the trade → a sub that lists it → an in-house
+  crew with no trades picked (the catch-all). Ties go to whoever's free soonest. Adding or editing a
+  crew re-picks for jobs the system placed itself; a crew picked by hand (`crewLocked`) stays.
+- **When:** jobs on site hold their days; `scheduleLocked` jobs keep their date (any date a person
+  types, "Customer confirmed", or moving to Scheduled locks it); everything else is placed in line
+  order (`queuePos`) at the earliest run of free work days that fits, never before tomorrow.
+  Short jobs drop into holes in front of locked ones. Holidays (incl. Pioneer Day) are skipped.
+- The server writes the chosen dates back to `leads.startDate`, so the board, Job Calendar and the
+  PM's morning/evening pushes all see the same dates. It re-runs after every relevant change and
+  every 5 minutes, which is also what slides unconfirmed jobs forward as days pass.
+- **Needs you:** one card per job, most urgent first: overlapping locked dates, a confirmed job
+  whose day came (Started?), customers to text a date to (within 7 days), materials not ordered,
+  and open days for an in-house crew in the next 3 weeks.
