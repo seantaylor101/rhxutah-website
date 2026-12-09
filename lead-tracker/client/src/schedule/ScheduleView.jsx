@@ -30,20 +30,6 @@ const C = {
 const FONT_DISPLAY = "'Raleway', sans-serif";
 const FONT_BODY = "'Open Sans', sans-serif";
 
-// the app's validated categorical palette (App.jsx LANE_COLORS): adjacent
-// slots stay distinct, which is what matters for jobs side by side in a strip
-const JOB_COLORS = [
-  { bg: "#2a78d6", text: C.ink },
-  { bg: "#eb6834", text: C.ink },
-  { bg: "#1baf7a", text: C.ink },
-  { bg: "#eda100", text: C.ink },
-  { bg: "#e87ba4", text: C.ink },
-  { bg: "#008300", text: "#fff" },
-  { bg: "#4a3aa7", text: "#fff" },
-  { bg: "#e34948", text: C.ink },
-];
-
-const WEEKDAY_LETTER = ["S", "M", "T", "W", "T", "F", "S"];
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 function dateOf(key) {
@@ -140,12 +126,9 @@ export function useSchedule() {
 // per-crew lookups the screen needs over and over
 function laneInfo(data, crew) {
   const jobs = data.jobs.filter((j) => j.crewId === crew.id).sort((a, b) => a.position - b.position);
-  const colorOf = {};
-  let n = 0;
-  for (const j of jobs) if (!colorOf[j.leadId]) colorOf[j.leadId] = JOB_COLORS[n++ % JOB_COLORS.length];
   const jobOnDay = {};
   for (const j of jobs) for (const d of j.workdays || []) jobOnDay[d] ||= j;
-  return { jobs, colorOf, jobOnDay };
+  return { jobs, jobOnDay };
 }
 
 // ── shared bits ───────────────────────────────────────────────────────
@@ -186,55 +169,33 @@ function Btn({ children, onClick, tone = "plain", disabled, href, small }) {
   );
 }
 
-function StatusPill({ job }) {
-  let label = "Projected";
+// One quiet word beside the name, only when it tells you something. Plain
+// "projected" jobs say nothing; problems are the only red on the screen.
+function StatusNote({ job }) {
+  let label = null;
   let color = C.muted;
-  let bg = C.surfaceMuted;
   if (job.started) {
-    label = job.overrun ? "On site · running long" : "On site";
-    color = "#fff";
-    bg = job.overrun ? C.rust : C.progress;
+    label = job.overrun ? "on site · running long" : "on site";
+    color = job.overrun ? C.rust : C.accent;
   } else if (job.conflictWith) {
-    label = "Overlaps";
-    color = "#fff";
-    bg = C.rust;
+    label = "overlaps";
+    color = C.rust;
   } else if (job.late) {
-    label = "Late start";
-    color = "#fff";
-    bg = C.rust;
-  } else if (job.locked) {
-    label = "Confirmed";
-    color = "#fff";
-    bg = C.scheduled;
+    label = "late start";
+    color = C.rust;
   }
-  return (
-    <span
-      style={{
-        fontFamily: FONT_BODY,
-        fontSize: 11,
-        fontWeight: 700,
-        letterSpacing: 0.3,
-        textTransform: "uppercase",
-        color,
-        background: bg,
-        borderRadius: 999,
-        padding: "2px 8px",
-        whiteSpace: "nowrap",
-      }}
-    >
-      {label}
-    </span>
-  );
+  if (!label) return null;
+  return <span style={{ fontFamily: FONT_BODY, fontSize: 12.5, fontWeight: 600, color }}>{label}</span>;
 }
 
 // ── "Needs you" ───────────────────────────────────────────────────────
 
 const NEED_STYLE = {
   conflict: { label: "Fix this", color: C.rust },
-  start: { label: "Check in", color: C.progress },
-  confirm: { label: "Do this next", color: C.accent },
-  materials: { label: "Order", color: C.amber },
-  gap: { label: "Heads up", color: C.info },
+  start: { label: "Check in", color: C.muted },
+  confirm: { label: "Next thing to do", color: C.muted },
+  materials: { label: "Order", color: C.muted },
+  gap: { label: "Heads up", color: C.muted },
 };
 
 function NeedActions({ need, data, act, onOpenLead, small }) {
@@ -297,25 +258,24 @@ function AlsoLines({ need }) {
   return (
     <div style={{ marginTop: 6 }}>
       {need.also.map((a, i) => (
-        <div key={i} style={{ fontFamily: FONT_BODY, fontSize: 13.5, fontWeight: 600, color: NEED_STYLE[a.kind].color }}>
-          + {a.title}
+        <div key={i} style={{ fontFamily: FONT_BODY, fontSize: 13.5, color: C.muted }}>
+          Also: {a.title}
         </div>
       ))}
     </div>
   );
 }
 
+// One thing at a time. The rest stay folded away until asked for.
 function NeedsPanel({ data, act, onOpenLead }) {
   const [showAll, setShowAll] = useState(false);
   const needs = data.needs;
 
   if (!needs.length) {
     return (
-      <div style={{ ...card, borderLeft: `6px solid ${C.accent}` }}>
-        <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 18, color: C.ink }}>You're clear.</div>
-        <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.muted, marginTop: 4 }}>
-          Nothing needs a decision right now. The line keeps itself in order.
-        </div>
+      <div style={{ ...card, display: "flex", alignItems: "center", gap: 10 }}>
+        <span style={{ color: C.accent, fontSize: 18 }}>✓</span>
+        <div style={{ fontFamily: FONT_BODY, fontSize: 15, color: C.ink }}>Nothing needs you right now.</div>
       </div>
     );
   }
@@ -323,29 +283,27 @@ function NeedsPanel({ data, act, onOpenLead }) {
   const [first, ...rest] = needs;
   const style = NEED_STYLE[first.kind];
   return (
-    <div style={{ ...card, borderLeft: `6px solid ${style.color}` }}>
-      <div style={{ fontFamily: FONT_BODY, fontSize: 11.5, fontWeight: 800, letterSpacing: 1, textTransform: "uppercase", color: style.color }}>
-        {style.label}
-      </div>
-      <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 19, color: C.ink, marginTop: 4 }}>
+    <div style={card}>
+      <div style={{ fontFamily: FONT_BODY, fontSize: 12.5, fontWeight: 600, color: style.color }}>{style.label}</div>
+      <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 18, color: C.ink, marginTop: 2, lineHeight: 1.3 }}>
         {first.title}
-        {first.date && first.kind !== "gap" ? <span style={{ color: C.muted, fontWeight: 600 }}> · {relDay(first.date, data.today)}</span> : null}
+        {first.date && first.kind !== "gap" && !/today|tomorrow/i.test(first.title) ? <span style={{ color: C.muted, fontWeight: 500 }}> · {relDay(first.date, data.today)}</span> : null}
       </div>
-      <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.muted, marginTop: 4 }}>{first.detail}</div>
+      <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.muted, marginTop: 4, lineHeight: 1.45 }}>{first.detail}</div>
       <AlsoLines need={first} />
       <NeedActions need={first} data={data} act={act} onOpenLead={onOpenLead} />
 
       {rest.length > 0 && (
-        <div style={{ marginTop: 14, borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
+        <div style={{ marginTop: 14 }}>
           <button type="button" onClick={() => setShowAll((v) => !v)} style={linkBtn}>
             {showAll ? "Hide the rest" : `${rest.length} more after this`}
           </button>
           {showAll &&
             rest.map((n, i) => (
-              <div key={`${n.kind}-${n.leadId || n.crewId}-${i}`} style={{ padding: "10px 0", borderBottom: i < rest.length - 1 ? `1px solid ${C.border}` : "none" }}>
-                <div style={{ fontFamily: FONT_BODY, fontSize: 14, fontWeight: 700, color: C.ink }}>
-                  <span style={{ color: NEED_STYLE[n.kind].color }}>●</span> {n.title}
-                  {n.date && n.kind !== "gap" ? <span style={{ color: C.muted, fontWeight: 600 }}> · {relDay(n.date, data.today)}</span> : null}
+              <div key={`${n.kind}-${n.leadId || n.crewId}-${i}`} style={{ padding: "12px 0", borderTop: `1px solid ${C.border}`, marginTop: i ? 0 : 10 }}>
+                <div style={{ fontFamily: FONT_BODY, fontSize: 14.5, fontWeight: 600, color: n.kind === "conflict" ? C.rust : C.ink }}>
+                  {n.title}
+                  {n.date && n.kind !== "gap" && !/today|tomorrow/i.test(n.title) ? <span style={{ color: C.muted, fontWeight: 400 }}> · {relDay(n.date, data.today)}</span> : null}
                 </div>
                 <AlsoLines need={n} />
                 <NeedActions need={n} data={data} act={act} onOpenLead={onOpenLead} small />
@@ -359,32 +317,18 @@ function NeedsPanel({ data, act, onOpenLead }) {
 
 // ── one crew's lane ───────────────────────────────────────────────────
 
-// how far out the in-house crew is booked: the "will they have work next
-// week" answer, as one bar
-function Runway({ crew, today }) {
-  const lane = crew.lane;
-  const days = lane.daysBooked;
-  const color = days < 5 ? C.rust : days < 10 ? C.amber : C.accent;
-  return (
-    <div style={{ marginTop: 10 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", fontFamily: FONT_BODY, fontSize: 13, color: C.ink }}>
-        <span>
-          <b style={{ color }}>{days}</b> work day{days === 1 ? "" : "s"} lined up
-        </span>
-        <span style={{ color: C.muted }}>{lane.bookedThrough ? `booked through ${relDay(lane.bookedThrough, today)}` : "nothing booked"}</span>
-      </div>
-      <div style={{ height: 8, borderRadius: 4, background: C.surfaceMuted, marginTop: 5, overflow: "hidden" }}>
-        <div style={{ width: `${Math.min(100, (days / 20) * 100)}%`, height: "100%", background: color, borderRadius: 4 }} />
-      </div>
-    </div>
-  );
-}
+const BOOKED = "#A9C2B3"; // confirmed / on site
+const PENCILED = "#DDE6E0"; // projected, could still move
+const EMPTY_INHOUSE = "#F3DCD7"; // your crew with nothing to do: the one warm color
 
-// the next two weeks, one cell per day. Weekends shrink, days off show as
-// "Off", and an empty day for the in-house crew is red so it can't hide.
-// Tapping a day toggles it as a day off (rain, holiday, sub busy elsewhere).
+// The next two working weeks as plain blocks: no names, no letters. Solid
+// = confirmed, pale = penciled in, warm = your crew has nothing that day.
+// Weekends only show if the crew works them. Tap a day to mark it off.
 function DayStrip({ crew, data, info, act }) {
-  const days = Array.from({ length: 14 }, (_, i) => addDays(data.today, i));
+  const days = [];
+  for (let d = data.today; days.length < 10 && d < addDays(data.today, 28); d = addDays(d, 1)) {
+    if (crew.workDays.includes(dayOfWeek(d)) || info.jobOnDay[d]) days.push(d);
+  }
   const toggleOff = (d, isOff) => {
     const q = isOff
       ? `Put ${crew.name} back to work on ${fmtDay(d)}?`
@@ -392,76 +336,38 @@ function DayStrip({ crew, data, info, act }) {
     if (window.confirm(q)) act(() => api.setCrewDayOff(crew.id, d, !isOff));
   };
   return (
-    <div style={{ display: "flex", gap: 3, overflowX: "auto", marginTop: 12, paddingBottom: 2 }}>
-      {days.map((d) => {
-        const dow = dayOfWeek(d);
-        const working = crew.workDays.includes(dow);
+    <div style={{ display: "flex", gap: 4, marginTop: 12 }}>
+      {days.map((d, i) => {
         const holiday = holidayName(d);
         const off = crew.offDays.includes(d);
         const job = info.jobOnDay[d];
         const isToday = d === data.today;
-        const head = (
-          <div style={{ fontFamily: FONT_BODY, fontSize: 10, fontWeight: 700, color: isToday ? C.ink : C.muted, textAlign: "center" }}>
-            {WEEKDAY_LETTER[dow]}
-            <br />
-            {Number(d.slice(8))}
-          </div>
-        );
-        if (!working && !job) {
-          return (
-            <div key={d} style={{ flex: "0 0 16px" }}>
-              {head}
-              <div style={{ height: 34, borderRadius: 5, background: C.surfaceMuted, marginTop: 3 }} />
-            </div>
-          );
-        }
-        let body;
-        if (holiday) {
-          body = <div style={{ ...cell, background: C.surfaceMuted, color: C.muted }} title={holiday}>Hol</div>;
-        } else if (off) {
-          body = (
-            <button
-              type="button"
-              onClick={() => toggleOff(d, true)}
-              style={{ ...cell, background: `repeating-linear-gradient(45deg, ${C.surfaceMuted}, ${C.surfaceMuted} 4px, #dfe3dc 4px, #dfe3dc 8px)`, color: C.muted, border: "none", cursor: "pointer" }}
-            >
-              Off
-            </button>
-          );
-        } else if (job) {
-          const col = info.colorOf[job.leadId];
-          body = (
-            <button
-              type="button"
-              onClick={() => toggleOff(d, false)}
-              style={{ ...cell, background: col.bg, color: col.text, border: "none", cursor: "pointer", opacity: job.started || job.locked ? 1 : 0.6 }}
-              title={`${job.name} · ${job.label}`}
-            >
-              {job.name.slice(0, 3)}
-            </button>
-          );
-        } else {
-          const inhouse = crew.kind === "inhouse";
-          body = (
-            <button
-              type="button"
-              onClick={() => toggleOff(d, false)}
-              style={{
-                ...cell,
-                background: inhouse ? "#fbeceb" : C.surface,
-                color: inhouse ? C.rust : C.muted,
-                border: `1.5px dashed ${inhouse ? C.rust : C.border}`,
-                cursor: "pointer",
-              }}
-            >
-              {inhouse ? "Open" : ""}
-            </button>
-          );
-        }
+        const weekBreak = i > 0 && dayOfWeek(d) < dayOfWeek(days[i - 1]);
+        let bg = C.surfaceMuted;
+        if (job) bg = job.started || job.locked ? BOOKED : PENCILED;
+        else if (!holiday && !off && crew.kind === "inhouse") bg = EMPTY_INHOUSE;
         return (
-          <div key={d} style={{ flex: "1 0 36px", minWidth: 36 }}>
-            {head}
-            <div style={{ marginTop: 3, borderRadius: 6, outline: isToday ? `2px solid ${C.ink}` : "none", outlineOffset: 1 }}>{body}</div>
+          <div key={d} style={{ flex: 1, minWidth: 0, marginLeft: weekBreak ? 6 : 0 }}>
+            <div style={{ fontFamily: FONT_BODY, fontSize: 10.5, color: isToday ? C.ink : C.muted, fontWeight: isToday ? 700 : 400, textAlign: "center" }}>
+              {isToday ? "Today" : WEEKDAY_SHORT[dayOfWeek(d)].slice(0, 2)}
+            </div>
+            <button
+              type="button"
+              disabled={!!holiday}
+              onClick={() => toggleOff(d, off)}
+              title={holiday || (off ? "Day off" : job ? `${job.name} · ${job.label}` : "Open")}
+              style={{
+                display: "block",
+                width: "100%",
+                height: 22,
+                marginTop: 3,
+                borderRadius: 5,
+                border: "none",
+                padding: 0,
+                cursor: holiday ? "default" : "pointer",
+                background: off || holiday ? `repeating-linear-gradient(45deg, ${C.surfaceMuted}, ${C.surfaceMuted} 3px, #E4E8E2 3px, #E4E8E2 6px)` : bg,
+              }}
+            />
           </div>
         );
       })}
@@ -469,103 +375,103 @@ function DayStrip({ crew, data, info, act }) {
   );
 }
 
-// for a combo job: the job's other crew visits, and what this one waits on
-function ComboLine({ job, data }) {
-  if (!job.siblings || !job.siblings.length) return null;
-  const waitsOn = job.started ? [] : job.siblings.filter((s) => job.preds.includes(s.pieceId) && !s.done);
+// one line, in words, about how full the next two weeks are
+function LaneSummary({ crew, data, info }) {
+  const open = [];
+  if (crew.kind === "inhouse") {
+    for (let d = data.today; open.length < 4 && d <= addDays(data.today, 20); d = addDays(d, 1)) {
+      if (d > data.today && crew.workDays.includes(dayOfWeek(d)) && !crew.offDays.includes(d) && !holidayName(d) && !info.jobOnDay[d]) open.push(d);
+    }
+  }
+  const through = crew.lane.bookedThrough;
   return (
-    <div style={{ fontFamily: FONT_BODY, fontSize: 12.5, color: C.muted, marginTop: 3, lineHeight: 1.45 }}>
-      {waitsOn.length > 0 && (
-        <div style={{ color: C.scheduled, fontWeight: 700 }}>
-          ⏳ After {waitsOn.map((s) => `${crewNameOf(data, s.crewId)}'s ${s.label.toLowerCase()}`).join(" and ")}
-        </div>
+    <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: C.muted, marginTop: 8 }}>
+      {through ? `Booked through ${relDay(through, data.today)}` : "Nothing booked"}
+      {open.length > 0 && (
+        <span style={{ color: C.rust }}>
+          {" "}
+          · open {relDay(open[0], data.today)}
+          {open.length > 1 ? ` + ${open.length - 1} more` : ""}
+        </span>
       )}
-      <div>
-        Also:{" "}
-        {job.siblings
-          .map((s) => `${s.label} (${crewNameOf(data, s.crewId)}) ${s.done ? "✓ done" : s.started ? "on site" : relDay(s.start, data.today)}`)
-          .join(" · ")}
-      </div>
     </div>
   );
 }
 
-function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle, canMoveUp, canMoveDown }) {
+// a combo job's other crew visits, shown only once the job is opened
+function ComboLine({ job, data }) {
+  if (!job.siblings || !job.siblings.length) return null;
+  return (
+    <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: C.muted, lineHeight: 1.5 }}>
+      {job.siblings.map((s) => (
+        <div key={s.pieceId}>
+          {s.label} · {crewNameOf(data, s.crewId)} · {s.done ? "done" : s.started ? "on site" : relDay(s.start, data.today)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMoveUp, canMoveDown }) {
   const [dateDraft, setDateDraft] = useState(job.start);
   const [daysDraft, setDaysDraft] = useState(String(job.days));
+  const [more, setMore] = useState(false);
   useEffect(() => {
     setDateDraft(job.start);
     setDaysDraft(String(job.days));
   }, [job.start, job.days]);
+  useEffect(() => {
+    if (!open) setMore(false);
+  }, [open]);
 
   const onSite = job.started;
   const inLine = !onSite;
   const movable = inLine && !job.locked;
   const startsBy = job.start <= data.today;
+  const waitsOn = onSite ? [] : (job.siblings || []).filter((s) => (job.preds || []).includes(s.pieceId) && !s.done);
 
   return (
     <div style={{ borderTop: `1px solid ${C.border}` }}>
-      <button type="button" onClick={onToggle} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", background: "none", border: "none", padding: "12px 0", cursor: "pointer", textAlign: "left" }}>
-        <div
-          style={{
-            flex: "0 0 38px",
-            height: 38,
-            borderRadius: 19,
-            background: color.bg,
-            color: color.text,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontFamily: FONT_DISPLAY,
-            fontWeight: 800,
-            fontSize: onSite ? 11 : 16,
-            opacity: onSite || job.locked ? 1 : 0.75,
-          }}
-        >
-          {onSite ? "NOW" : job.position}
+      <button type="button" onClick={onToggle} style={{ display: "flex", alignItems: "baseline", gap: 14, width: "100%", background: "none", border: "none", padding: "13px 0", cursor: "pointer", textAlign: "left" }}>
+        <div style={{ flex: "0 0 76px" }}>
+          <div style={{ fontFamily: FONT_BODY, fontWeight: 600, fontSize: 14, color: C.ink }}>{onSite ? "Now" : relDay(job.start, data.today)}</div>
+          <div style={{ fontFamily: FONT_BODY, fontSize: 12, color: C.muted }}>{onSite ? `till ${relDay(job.end, data.today)}` : subDate(job.start, data.today)}</div>
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 16, color: C.ink }}>{job.name}</span>
-            <StatusPill job={job} />
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontFamily: FONT_BODY, fontWeight: 600, fontSize: 15.5, color: C.ink }}>{job.name}</span>
+            <StatusNote job={job} />
           </div>
-          <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: C.muted, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: C.muted, marginTop: 1 }}>
             {job.label} · {job.days} day{job.days === 1 ? "" : "s"}
+            {waitsOn.length > 0 && ` · after ${waitsOn.map((s) => s.label.toLowerCase()).join(" & ")}`}
           </div>
-          <ComboLine job={job} data={data} />
         </div>
-        <div style={{ textAlign: "right", flex: "0 0 auto" }}>
-          <div style={{ fontFamily: FONT_BODY, fontWeight: 700, fontSize: 14, color: C.ink }}>{onSite ? `till ${relDay(job.end, data.today)}` : relDay(job.start, data.today)}</div>
-          <div style={{ fontFamily: FONT_BODY, fontSize: 12, color: C.muted }}>{subDate(onSite ? job.end : job.start, data.today)}</div>
-        </div>
+        {job.locked && !onSite && <span title="Confirmed" style={{ color: C.accent, fontSize: 14 }}>✓</span>}
       </button>
 
       {open && (
-        <div style={{ padding: "0 0 14px 50px", display: "flex", flexDirection: "column", gap: 10 }}>
+        <div style={{ padding: "0 0 16px 90px", display: "flex", flexDirection: "column", gap: 12 }}>
+          <ComboLine job={job} data={data} />
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {inLine && startsBy && (
               <Btn small tone="primary" onClick={() => act(() => api.pieceStarted(job.pieceId))}>
-                ✓ Started
+                Started
               </Btn>
             )}
             {onSite && (
               <Btn small tone="primary" onClick={() => act(() => api.pieceDone(job.pieceId))}>
-                ✓ {crew.name} is done
-              </Btn>
-            )}
-            {inLine && job.phone && (
-              <Btn small href={smsHref(job.phone, startText(job))}>
-                Text {firstName(job.name)} the date
+                {crew.name} is done
               </Btn>
             )}
             {movable && (
               <Btn small tone="primary" onClick={() => act(() => api.confirmJob(job.leadId))}>
-                ✓ Customer confirmed
+                Customer confirmed
               </Btn>
             )}
-            {inLine && job.locked && (
-              <Btn small onClick={() => act(() => api.editPiece(job.pieceId, { locked: false }))}>
-                Unlock, let it move with the line
+            {inLine && job.phone && (
+              <Btn small href={smsHref(job.phone, startText(job))}>
+                Text {firstName(job.name)}
               </Btn>
             )}
           </div>
@@ -573,64 +479,80 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
           {movable && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <Btn small disabled={!canMoveUp} onClick={() => act(() => api.movePiece(job.pieceId, "up"))}>
-                ▲ Sooner
+                Sooner
               </Btn>
               <Btn small disabled={!canMoveDown} onClick={() => act(() => api.movePiece(job.pieceId, "down"))}>
-                ▼ Later
-              </Btn>
-              <Btn small disabled={!canMoveUp} onClick={() => act(() => api.movePiece(job.pieceId, "front"))}>
-                Next up
+                Later
               </Btn>
             </div>
           )}
 
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
-            {inLine && (
-              <label style={fieldLabel}>
-                Pick a date (locks it)
-                <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                  <input type="date" value={dateDraft} onChange={(e) => setDateDraft(e.target.value)} style={input} />
-                  <Btn small disabled={!dateDraft || dateDraft === job.start} onClick={() => act(() => api.editPiece(job.pieceId, { startDate: dateDraft }))}>
-                    Set
-                  </Btn>
-                </span>
-              </label>
-            )}
-            <label style={fieldLabel}>
-              Work days{job.daysSetByHand ? "" : " (estimated)"}
-              <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                <input type="number" inputMode="decimal" min="0.5" step="0.5" value={daysDraft} onChange={(e) => setDaysDraft(e.target.value)} style={{ ...input, width: 70 }} />
-                <Btn small disabled={!(Number(daysDraft) > 0) || Number(daysDraft) === job.days} onClick={() => act(() => api.editPiece(job.pieceId, { days: Number(daysDraft) }))}>
-                  Set
-                </Btn>
-                {job.daysSetByHand && (
-                  <Btn small tone="quiet" onClick={() => act(() => api.editPiece(job.pieceId, { days: null }))}>
-                    Use estimate
-                  </Btn>
-                )}
-              </span>
-            </label>
-            {crews.length > 1 && (
-              <label style={fieldLabel}>
-                Crew
-                <span style={{ display: "flex", marginTop: 4 }}>
-                  <select value={crew.id} onChange={(e) => act(() => api.editPiece(job.pieceId, { crewId: e.target.value }))} style={input}>
-                    {crews.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </span>
-              </label>
-            )}
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+            <button type="button" style={linkBtn} onClick={() => setMore((v) => !v)}>
+              {more ? "Fewer options" : "More options"}
+            </button>
+            <button type="button" style={linkBtn} onClick={() => onOpenLead(job.leadId)}>
+              Open the job
+            </button>
           </div>
 
-          <div>
-            <Btn small tone="quiet" onClick={() => onOpenLead(job.leadId)}>
-              Open the full job →
-            </Btn>
-          </div>
+          {more && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {movable && canMoveUp && (
+                <div>
+                  <Btn small onClick={() => act(() => api.movePiece(job.pieceId, "front"))}>
+                    Move to next up
+                  </Btn>
+                </div>
+              )}
+              {inLine && (
+                <label style={fieldLabel}>
+                  Pick a date (locks it)
+                  <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                    <input type="date" value={dateDraft} onChange={(e) => setDateDraft(e.target.value)} style={input} />
+                    <Btn small disabled={!dateDraft || dateDraft === job.start} onClick={() => act(() => api.editPiece(job.pieceId, { startDate: dateDraft }))}>
+                      Set
+                    </Btn>
+                  </span>
+                </label>
+              )}
+              <label style={fieldLabel}>
+                Work days{job.daysSetByHand ? "" : " (estimated)"}
+                <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                  <input type="number" inputMode="decimal" min="0.5" step="0.5" value={daysDraft} onChange={(e) => setDaysDraft(e.target.value)} style={{ ...input, width: 70 }} />
+                  <Btn small disabled={!(Number(daysDraft) > 0) || Number(daysDraft) === job.days} onClick={() => act(() => api.editPiece(job.pieceId, { days: Number(daysDraft) }))}>
+                    Set
+                  </Btn>
+                  {job.daysSetByHand && (
+                    <Btn small tone="quiet" onClick={() => act(() => api.editPiece(job.pieceId, { days: null }))}>
+                      Use estimate
+                    </Btn>
+                  )}
+                </span>
+              </label>
+              {crews.length > 1 && (
+                <label style={fieldLabel}>
+                  Crew
+                  <span style={{ display: "flex", marginTop: 4 }}>
+                    <select value={crew.id} onChange={(e) => act(() => api.editPiece(job.pieceId, { crewId: e.target.value }))} style={input}>
+                      {crews.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                </label>
+              )}
+              {inLine && job.locked && (
+                <div>
+                  <Btn small onClick={() => act(() => api.editPiece(job.pieceId, { locked: false }))}>
+                    Unlock, let it move with the line
+                  </Btn>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -638,69 +560,70 @@ function JobRow({ job, color, crew, crews, data, act, onOpenLead, open, onToggle
 }
 
 function CrewLane({ crew, data, act, onOpenLead }) {
-  // the first in-house crew also catches any work no crew is set up for
-  const catchAll = data.crews.find((c) => c.kind === "inhouse")?.id === crew.id;
   const info = laneInfo(data, crew);
   const [openId, setOpenId] = useState(null);
-  const inhouse = crew.kind === "inhouse";
   const todayOff = crew.offDays.includes(data.today);
   const movable = info.jobs.filter((j) => !j.started && !j.locked).map((j) => j.pieceId);
 
   return (
-    <div style={{ ...card, borderTop: `5px solid ${inhouse ? C.accent : C.info}` }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <div>
-          <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 18, color: C.ink }}>{crew.name}</div>
-          <div style={{ fontFamily: FONT_BODY, fontSize: 12, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", color: inhouse ? C.accent : C.info }}>
-            {inhouse ? "In-house" : "Sub"}
-            {crew.trades.length ? ` · ${crew.trades.map((t) => JOB_TYPES.find((x) => x.key === t)?.label || "Other").join(", ")}` : ""}
-            {catchAll ? (crew.trades.length ? " + anything unassigned" : " · everything") : ""}
-          </div>
+    <div style={card}>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+          <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 17, color: C.ink }}>{crew.name}</span>
+          <span style={{ fontFamily: FONT_BODY, fontSize: 12.5, color: C.muted }}>{crew.kind === "inhouse" ? "your crew" : "sub"}</span>
         </div>
         {crew.workDays.includes(dayOfWeek(data.today)) && (
-          <Btn
-            small
-            tone={todayOff ? "danger" : "plain"}
+          <button
+            type="button"
+            style={{ ...linkBtn, color: todayOff ? C.rust : C.muted, fontWeight: 600, fontSize: 13 }}
             onClick={() => {
               const q = todayOff ? `Put ${crew.name} back to work today?` : `Rain day / day off for ${crew.name} today? Anything not confirmed slides back a day.`;
               if (window.confirm(q)) act(() => api.setCrewDayOff(crew.id, data.today, !todayOff));
             }}
           >
-            {todayOff ? "Off today · undo" : "☂ Rain day"}
-          </Btn>
+            {todayOff ? "Off today · undo" : "Rain day"}
+          </button>
         )}
       </div>
 
-      {inhouse && <Runway crew={crew} today={data.today} />}
       <DayStrip crew={crew} data={data} info={info} act={act} />
+      <LaneSummary crew={crew} data={data} info={info} />
 
-      <div style={{ marginTop: 12 }}>
-        {info.jobs.length === 0 ? (
-          <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.muted, padding: "10px 0", borderTop: `1px solid ${C.border}` }}>
-            Nobody in line. Won jobs land here on their own.
-          </div>
-        ) : (
-          info.jobs.map((job) => {
-            const i = movable.indexOf(job.pieceId);
-            return (
-              <JobRow
-                key={job.pieceId}
-                job={job}
-                color={info.colorOf[job.leadId]}
-                crew={crew}
-                crews={data.crews}
-                data={data}
-                act={act}
-                onOpenLead={onOpenLead}
-                open={openId === job.pieceId}
-                onToggle={() => setOpenId((id) => (id === job.pieceId ? null : job.pieceId))}
-                canMoveUp={i > 0}
-                canMoveDown={i >= 0 && i < movable.length - 1}
-              />
-            );
-          })
-        )}
+      <div style={{ marginTop: 10 }}>
+        {info.jobs.map((job) => {
+          const i = movable.indexOf(job.pieceId);
+          return (
+            <JobRow
+              key={job.pieceId}
+              job={job}
+              crew={crew}
+              crews={data.crews}
+              data={data}
+              act={act}
+              onOpenLead={onOpenLead}
+              open={openId === job.pieceId}
+              onToggle={() => setOpenId((id) => (id === job.pieceId ? null : job.pieceId))}
+              canMoveUp={i > 0}
+              canMoveDown={i >= 0 && i < movable.length - 1}
+            />
+          );
+        })}
       </div>
+    </div>
+  );
+}
+
+// subs with nothing lined up: one quiet line each instead of a whole card
+function IdleCrews({ crews }) {
+  if (!crews.length) return null;
+  return (
+    <div style={{ ...card, padding: "12px 16px" }}>
+      {crews.map((crew, i) => (
+        <div key={crew.id} style={{ display: "flex", justifyContent: "space-between", fontFamily: FONT_BODY, fontSize: 14, padding: "6px 0", borderTop: i ? `1px solid ${C.border}` : "none" }}>
+          <span style={{ color: C.ink }}>{crew.name}</span>
+          <span style={{ color: C.muted }}>nothing lined up</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -859,15 +782,15 @@ export function ScheduleView({ editable, onOpenLead }) {
         </div>
       )}
       {(error || data?.error) && (
-        <div style={{ ...card, borderLeft: `6px solid ${C.rust}`, color: C.rust, fontFamily: FONT_BODY, fontSize: 14 }}>{error || data.error}</div>
+        <div style={{ ...card, color: C.rust, fontFamily: FONT_BODY, fontSize: 14 }}>{error || data.error}</div>
       )}
       {!data ? (
         <div style={{ fontFamily: FONT_BODY, color: C.muted, padding: 20, textAlign: "center" }}>{error ? "" : "Loading the schedule…"}</div>
       ) : (
         <>
           {editable && !data.crews.some((c) => c.kind === "sub") && (
-            <div style={{ ...card, borderLeft: `6px solid ${C.accent}`, display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 17, color: C.ink }}>Set up your crews first</div>
+            <div style={{ ...card, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 17, color: C.ink }}>Set up your crews first</div>
               <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.ink, lineHeight: 1.5 }}>
                 Add each sub and tick the work they always do. Then every won job goes to the right crew on its own.
               </div>
@@ -877,17 +800,30 @@ export function ScheduleView({ editable, onOpenLead }) {
             </div>
           )}
           <NeedsPanel data={data} act={act} onOpenLead={onOpenLead} />
-          {data.crews.map((crew) => (
-            <CrewLane key={crew.id} crew={crew} data={data} act={act} onOpenLead={onOpenLead} />
-          ))}
-          <div style={{ fontFamily: FONT_BODY, fontSize: 12.5, color: C.muted, lineHeight: 1.5 }}>
-            Won jobs line up here on their own and start dates flow back to back. Faded = projected, solid = confirmed or on site.
-            Tap a job for options, or tap a day to mark it off.
+          {data.crews
+            .filter((crew) => crew.kind === "inhouse" || data.jobs.some((j) => j.crewId === crew.id))
+            .map((crew) => (
+              <CrewLane key={crew.id} crew={crew} data={data} act={act} onOpenLead={onOpenLead} />
+            ))}
+          <IdleCrews crews={data.crews.filter((crew) => crew.kind !== "inhouse" && !data.jobs.some((j) => j.crewId === crew.id))} />
+          <div style={{ display: "flex", gap: 14, justifyContent: "center", fontFamily: FONT_BODY, fontSize: 12, color: C.muted }}>
+            <Legend color={BOOKED} label="Confirmed" />
+            <Legend color={PENCILED} label="Penciled in" />
+            <Legend color={EMPTY_INHOUSE} label="Open" />
           </div>
           {showCrews && <CrewsModal data={data} act={act} onClose={() => setShowCrews(false)} />}
         </>
       )}
     </div>
+  );
+}
+
+function Legend({ color, label }) {
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+      <span style={{ width: 12, height: 10, borderRadius: 3, background: color }} />
+      {label}
+    </span>
   );
 }
 
@@ -902,65 +838,36 @@ export function UpNextTile({ onOpen }) {
   const lanes = data.crews.map((crew) => ({ crew, ...laneInfo(data, crew) })).filter(({ crew, jobs }) => jobs.length || crew.kind === "inhouse");
 
   return (
-    <button type="button" onClick={onOpen} style={{ ...card, textAlign: "left", cursor: "pointer", width: "100%", borderTop: `5px solid ${C.accent}` }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 17, color: C.ink }}>Up Next</span>
-        {needCount > 0 ? (
-          <span style={{ fontFamily: FONT_BODY, fontSize: 12, fontWeight: 800, color: "#fff", background: C.rust, borderRadius: 999, padding: "3px 10px" }}>
-            {needCount} need{needCount === 1 ? "s" : ""} you
-          </span>
-        ) : (
-          <span style={{ fontFamily: FONT_BODY, fontSize: 12, fontWeight: 700, color: C.accent }}>All set</span>
-        )}
+    <button type="button" onClick={onOpen} style={{ ...card, textAlign: "left", cursor: "pointer", width: "100%" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+        <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 17, color: C.ink }}>Up next</span>
+        <span style={{ fontFamily: FONT_BODY, fontSize: 13, color: needCount ? C.ink : C.muted, fontWeight: needCount ? 600 : 400 }}>
+          {needCount ? `${needCount} thing${needCount === 1 ? "" : "s"} for you →` : "All set"}
+        </span>
       </div>
-      {lanes.map(({ crew, jobs, colorOf, jobOnDay }) => {
+      {lanes.map(({ crew, jobs, jobOnDay }, i) => {
         const now = jobOnDay[data.today];
         const offToday = crew.offDays.includes(data.today) || !crew.workDays.includes(dayOfWeek(data.today)) || holidayName(data.today);
         const next = jobs.find((j) => !j.started && j.pieceId !== now?.pieceId);
+        const idle = !now && !offToday && crew.kind === "inhouse";
         return (
-          <div key={crew.id} style={{ marginTop: 12 }}>
-            <div style={{ fontFamily: FONT_BODY, fontSize: 11.5, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: crew.kind === "inhouse" ? C.accent : C.info }}>
-              {crew.name}
-            </div>
-            <div style={{ display: "flex", alignItems: "stretch", gap: 6, marginTop: 4 }}>
-              <TickerChip
-                label="Today"
-                text={now ? now.name : offToday ? "Off" : crew.kind === "inhouse" ? "Open!" : "Nothing"}
-                color={now ? colorOf[now.leadId] : null}
-                alarm={!now && !offToday && crew.kind === "inhouse"}
-              />
-              <div style={{ alignSelf: "center", color: C.muted, fontSize: 16 }}>›</div>
-              <TickerChip label={next ? `Next · ${relDay(next.start, data.today)}` : "Next"} text={next ? next.name : "Nobody yet"} color={next ? colorOf[next.leadId] : null} faded={next && !next.locked} />
-              {jobs.length > (now ? 1 : 0) + (next ? 1 : 0) && (
-                <div style={{ alignSelf: "center", fontFamily: FONT_BODY, fontSize: 12, color: C.muted, whiteSpace: "nowrap" }}>
-                  +{jobs.length - (now ? 1 : 0) - (next ? 1 : 0)}
-                </div>
+          <div key={crew.id} style={{ display: "flex", gap: 10, alignItems: "baseline", padding: "9px 0", marginTop: i ? 0 : 6, borderTop: i ? `1px solid ${C.border}` : "none", fontFamily: FONT_BODY, fontSize: 14 }}>
+            <span style={{ flex: "0 0 38%", minWidth: 0, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{crew.name}</span>
+            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span style={{ color: idle ? C.rust : now ? C.ink : C.muted, fontWeight: now || idle ? 600 : 400 }}>
+                {now ? now.name : idle ? "Open today" : next ? `${next.name} ${relDay(next.start, data.today)}` : offToday ? "Off today" : "Nothing lined up"}
+              </span>
+              {next && (now || idle) && (
+                <span style={{ color: C.muted }}>
+                  {" "}
+                  · then {next.name} {relDay(next.start, data.today)}
+                </span>
               )}
-            </div>
+            </span>
           </div>
         );
       })}
     </button>
-  );
-}
-
-function TickerChip({ label, text, color, alarm, faded }) {
-  return (
-    <div
-      style={{
-        flex: 1,
-        minWidth: 0,
-        borderRadius: 8,
-        padding: "6px 10px",
-        background: color ? color.bg : alarm ? "#fbeceb" : C.surfaceMuted,
-        color: color ? color.text : alarm ? C.rust : C.muted,
-        border: alarm ? `1.5px dashed ${C.rust}` : "1.5px solid transparent",
-        opacity: faded ? 0.75 : 1,
-      }}
-    >
-      <div style={{ fontFamily: FONT_BODY, fontSize: 10.5, fontWeight: 700, opacity: 0.85 }}>{label}</div>
-      <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 14.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</div>
-    </div>
   );
 }
 
