@@ -162,6 +162,18 @@ export const api = {
   deleteLeadMedia: (id, mediaId) => request(`/leads/${id}/media/${mediaId}`, { method: "DELETE" }),
   updateMediaMeasure: (id, mediaId, measureData) =>
     request(`/leads/${id}/media/${mediaId}/measure`, { method: "PUT", body: JSON.stringify(measureData) }),
+  getSchedule: () => request("/schedule"),
+  addCrew: (crew) => request("/schedule/crews", { method: "POST", body: JSON.stringify(crew) }),
+  editCrew: (id, patch) => request(`/schedule/crews/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteCrew: (id) => request(`/schedule/crews/${id}`, { method: "DELETE" }),
+  setCrewDayOff: (id, date, off) =>
+    request(`/schedule/crews/${id}/off-days`, { method: "POST", body: JSON.stringify({ date, off }) }),
+  movePiece: (id, direction) =>
+    request(`/schedule/pieces/${id}/move`, { method: "POST", body: JSON.stringify({ direction }) }),
+  editPiece: (id, patch) => request(`/schedule/pieces/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  pieceStarted: (id) => request(`/schedule/pieces/${id}/started`, { method: "POST" }),
+  pieceDone: (id) => request(`/schedule/pieces/${id}/done`, { method: "POST" }),
+  confirmJob: (leadId) => request(`/schedule/jobs/${leadId}/confirm`, { method: "POST" }),
   listActivityFeed: () => request("/activity/feed"),
   listContacts: () => request("/contacts"),
   deleteContact: (id) => request(`/contacts/${id}`, { method: "DELETE" }),

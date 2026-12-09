@@ -16,3 +16,21 @@ export function localMonthKey(date = new Date()) {
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   return `${map.year}-${map.month}`;
 }
+
+// "YYYY-MM-DD" for the given instant, in business-local time
+export function localDateKey(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: BUSINESS_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+// 0-23 business-local hour (some engines report midnight as 24)
+export function localHour(date = new Date()) {
+  const raw = Number(new Intl.DateTimeFormat("en-US", { timeZone: BUSINESS_TZ, hour: "numeric", hour12: false }).format(date));
+  return raw % 24;
+}

@@ -20,13 +20,14 @@ import measureRoutes from "./routes/measure.js";
 import timeclockRoutes from "./routes/timeclock.js";
 import payrollRoutes from "./routes/payroll.js";
 import driveRoutes from "./routes/drive.js";
+import scheduleRoutes from "./routes/schedule.js";
+import { safeReschedule } from "./scheduleService.js";
 import { startDriveSweepScheduler } from "./mediaStore.js";
 import { startReportReminderScheduler } from "./reportReminders.js";
 import { startBackupScheduler, recordActivity } from "./backupService.js";
 import { startGoalReminderScheduler } from "./goalReminders.js";
 import { startAppointmentReminderScheduler } from "./appointmentReminders.js";
 import { startAppointmentDigestScheduler } from "./appointmentDigest.js";
-import { startScheduleReminderScheduler } from "./scheduleReminders.js";
 import { startJobDigestScheduler } from "./jobDigest.js";
 import { startEditReviewScheduler } from "./editReview.js";
 
@@ -69,6 +70,7 @@ app.use("/api/measure", measureRoutes);
 app.use("/api/timeclock", timeclockRoutes);
 app.use("/api/payroll", payrollRoutes);
 app.use("/api/drive", driveRoutes);
+app.use("/api/schedule", scheduleRoutes);
 app.use("/api/public", publicCors, publicRoutes);
 
 const clientDist = path.join(__dirname, "../../client/dist");
@@ -91,7 +93,12 @@ startBackupScheduler();
 startGoalReminderScheduler();
 startAppointmentReminderScheduler();
 startAppointmentDigestScheduler();
-startScheduleReminderScheduler();
 startJobDigestScheduler();
 startEditReviewScheduler();
 startDriveSweepScheduler();
+
+// slide the line forward as days pass (an unlocked job whose day came and
+// went without starting moves to the next open day), and catch anything a
+// route forgot to re-flow
+safeReschedule();
+setInterval(safeReschedule, 5 * 60 * 1000);

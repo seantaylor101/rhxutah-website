@@ -170,6 +170,86 @@ if (!existingColumns.has("insuranceChecklist")) {
   db.exec(`ALTER TABLE leads ADD COLUMN insuranceChecklist TEXT DEFAULT ''`);
 }
 
+// ── Crew scheduling (see shared/schedule.js, scheduleService.js) ─────────
+// crewId: which crew's line the job is in. queuePos: its place in that line
+// (lower = sooner). scheduleLocked: 1 once a person picked the start date or
+// confirmed it with the customer; the auto-scheduler never moves those,
+// and flows everything else around them.
+if (!existingColumns.has("crewId")) {
+  db.exec(`ALTER TABLE leads ADD COLUMN crewId TEXT`);
+}
+if (!existingColumns.has("queuePos")) {
+  db.exec(`ALTER TABLE leads ADD COLUMN queuePos REAL`);
+  // existing won jobs line up in the order they were won
+  const rows = db
+    .prepare(`SELECT id FROM leads WHERE stage IN ('won', 'scheduled', 'progress') ORDER BY wonAt ASC, createdAt ASC`)
+    .all();
+  const setPos = db.prepare(`UPDATE leads SET queuePos = ? WHERE id = ?`);
+  rows.forEach((r, i) => setPos.run(i + 1, r.id));
+}
+if (!existingColumns.has("scheduleLocked")) {
+  db.exec(`ALTER TABLE leads ADD COLUMN scheduleLocked INTEGER NOT NULL DEFAULT 0`);
+  // any start date already on a job was set by a person (there was no
+  // auto-scheduler before this), so it may already have been told to the
+  // customer: keep it exactly where it is
+  db.exec(
+    `UPDATE leads SET scheduleLocked = 1 WHERE startDate IS NOT NULL AND startDate != '' AND stage IN ('won', 'scheduled', 'progress')`
+  );
+}
+
+if (!existingColumns.has("crewLocked")) {
+  // 1 once a person handed the job to a specific crew; otherwise the crew
+  // was picked automatically and gets re-picked when crews change
+  db.exec(`ALTER TABLE leads ADD COLUMN crewLocked INTEGER NOT NULL DEFAULT 0`);
+}
+
+// Each won job is split into pieces, one per crew visit (a Hardie siding +
+// gutters job is a siding piece for the siding sub and a gutters piece for
+// the in-house crew). Pieces are what wait in a crew's line. types: JSON
+// work-type keys in this visit (shared/schedule.js). startDate/endDate are
+// written by the scheduler; locked = a person set or confirmed the date;
+// crewLocked = a person picked the crew; days = a person's day count.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS job_pieces (
+    id TEXT PRIMARY KEY,
+    leadId TEXT NOT NULL,
+    types TEXT NOT NULL DEFAULT '[]',
+    crewId TEXT,
+    crewLocked INTEGER NOT NULL DEFAULT 0,
+    queuePos REAL,
+    startDate TEXT,
+    endDate TEXT,
+    locked INTEGER NOT NULL DEFAULT 0,
+    days REAL,
+    startedAt TEXT,
+    doneAt TEXT,
+    createdAt TEXT NOT NULL
+  );
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_job_pieces_leadId ON job_pieces (leadId)`);
+
+// one row per crew. kind: 'inhouse' | 'sub'. workDays: JSON [0-6] (0 = Sun).
+// trades: JSON job-type keys it takes (shared/schedule.js JOB_TYPES; empty
+// on an in-house crew = takes anything). offDays: JSON ["YYYY-MM-DD"] for
+// rain days, holidays, a sub being booked elsewhere.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS crews (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'inhouse',
+    workDays TEXT NOT NULL DEFAULT '[1,2,3,4,5]',
+    trades TEXT NOT NULL DEFAULT '[]',
+    offDays TEXT NOT NULL DEFAULT '[]',
+    sortOrder INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL
+  );
+`);
+if (db.prepare(`SELECT COUNT(*) AS n FROM crews`).get().n === 0) {
+  db.prepare(
+    `INSERT INTO crews (id, name, kind, workDays, trades, offDays, sortOrder, createdAt) VALUES ('crew-inhouse', 'My Crew', 'inhouse', '[1,2,3,4,5]', '[]', '[]', 0, ?)`
+  ).run(new Date().toISOString());
+}
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS push_subscriptions (
     id TEXT PRIMARY KEY,
