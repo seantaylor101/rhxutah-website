@@ -851,11 +851,31 @@ export function ScheduleView({ editable, onOpenLead }) {
 
   return (
     <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 14, maxWidth: 720, width: "100%", margin: "0 auto", opacity: busy ? 0.7 : 1, transition: "opacity 120ms" }}>
-      {error && <div style={{ ...card, borderLeft: `6px solid ${C.rust}`, color: C.rust, fontFamily: FONT_BODY, fontSize: 14 }}>{error}</div>}
+      {editable && (
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <Btn small onClick={() => setShowCrews(true)} disabled={!data}>
+            ⚙ Crews & subs
+          </Btn>
+        </div>
+      )}
+      {(error || data?.error) && (
+        <div style={{ ...card, borderLeft: `6px solid ${C.rust}`, color: C.rust, fontFamily: FONT_BODY, fontSize: 14 }}>{error || data.error}</div>
+      )}
       {!data ? (
-        <div style={{ fontFamily: FONT_BODY, color: C.muted, padding: 20, textAlign: "center" }}>Loading the schedule…</div>
+        <div style={{ fontFamily: FONT_BODY, color: C.muted, padding: 20, textAlign: "center" }}>{error ? "" : "Loading the schedule…"}</div>
       ) : (
         <>
+          {editable && !data.crews.some((c) => c.kind === "sub") && (
+            <div style={{ ...card, borderLeft: `6px solid ${C.accent}`, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 17, color: C.ink }}>Set up your crews first</div>
+              <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.ink, lineHeight: 1.5 }}>
+                Add each sub and tick the work they always do. Then every won job goes to the right crew on its own.
+              </div>
+              <div>
+                <Btn tone="primary" onClick={() => setShowCrews(true)}>Set up crews</Btn>
+              </div>
+            </div>
+          )}
           <NeedsPanel data={data} act={act} onOpenLead={onOpenLead} />
           {data.crews.map((crew) => (
             <CrewLane key={crew.id} crew={crew} data={data} act={act} onOpenLead={onOpenLead} />
@@ -864,11 +884,6 @@ export function ScheduleView({ editable, onOpenLead }) {
             Won jobs line up here on their own and start dates flow back to back. Faded = projected, solid = confirmed or on site.
             Tap a job for options, or tap a day to mark it off.
           </div>
-          {editable && (
-            <div>
-              <Btn onClick={() => setShowCrews(true)}>⚙ Crews & subs</Btn>
-            </div>
-          )}
           {showCrews && <CrewsModal data={data} act={act} onClose={() => setShowCrews(false)} />}
         </>
       )}

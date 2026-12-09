@@ -16,6 +16,7 @@ import {
   JOB_TYPES,
   QUEUE_STAGES,
   isDateKey,
+  toDateKey,
   LEGACY_TRADE_KEYS,
 } from "../../shared/schedule.js";
 
@@ -101,11 +102,33 @@ export function nextQueuePos() {
 }
 
 function scheduleLeads() {
-  return db.prepare(`SELECT * FROM leads WHERE archived = 0 AND stage IN ('won', 'scheduled', 'progress')`).all();
+  return db
+    .prepare(`SELECT * FROM leads WHERE archived = 0 AND stage IN ('won', 'scheduled', 'progress')`)
+    .all()
+    .map((l) => ({ ...l, startDate: toDateKey(l.startDate) }));
+}
+
+// One-time fix for the first deploy: a job whose date was locked but saved
+// in the old timestamp format got its crew visits created unlocked (and the
+// run then failed before saving any dates, so nothing moved). Lock its
+// first visit back to that date. Runs once.
+function repairFirstRunLocks() {
+  if (db.prepare(`SELECT value FROM settings WHERE key = 'scheduleLockRepair'`).get()) return;
+  const leads = scheduleLeads().filter((l) => QUEUE_STAGES.has(l.stage) && l.scheduleLocked && l.startDate);
+  const lock = db.prepare(`UPDATE job_pieces SET locked = 1, startDate = ? WHERE id = ?`);
+  db.transaction(() => {
+    for (const lead of leads) {
+      const mine = piecesOf(lead.id);
+      if (!mine.length || mine.some((p) => p.locked || p.startedAt)) continue;
+      const first = mine.sort((a, b) => firstPhase(a) - firstPhase(b))[0];
+      lock.run(lead.startDate, first.id);
+    }
+    db.prepare(`INSERT INTO settings (key, value) VALUES ('scheduleLockRepair', ?)`).run(new Date().toISOString());
+  })();
 }
 
 function rowToPiece(row) {
-  return { ...row, types: parseJsonArray(row.types).filter((t) => typeof t === "string"), locked: !!row.locked, crewLocked: !!row.crewLocked };
+  return { ...row, startDate: toDateKey(row.startDate), types: parseJsonArray(row.types).filter((t) => typeof t === "string"), locked: !!row.locked, crewLocked: !!row.crewLocked };
 }
 
 export function piecesOf(leadId) {
@@ -218,6 +241,7 @@ function syncPieces({ crews, leads, pieces, lanes, today }) {
 // rows), so it runs after every change that could matter and on a sweep,
 // which is also what slides the line forward as days pass.
 export function rescheduleAll(now = new Date()) {
+  repairFirstRunLocks();
   const crews = listCrews();
   const today = localDateKey(now);
   const earliest = earliestStart(today);
@@ -274,7 +298,13 @@ export function safeReschedule() {
 // "the customer's been told": every visit not yet underway keeps the date
 // it has right now
 export function confirmLead(leadId) {
-  const s = rescheduleAll();
+  let s;
+  try {
+    s = rescheduleAll();
+  } catch (err) {
+    console.error("reschedule failed:", err.message);
+    return;
+  }
   const lock = db.prepare(`UPDATE job_pieces SET locked = 1, startDate = ? WHERE id = ?`);
   for (const p of s.pieces.filter((p) => p.leadId === leadId && !p.startedAt && !p.doneAt)) {
     if (s.slots[p.id]) lock.run(s.slots[p.id].start, p.id);
@@ -285,7 +315,7 @@ export function confirmLead(leadId) {
 // a date typed on the job itself (the lead card's Start date): it's the
 // job's first visit. Clearing it hands every visit back to the scheduler.
 export function pinLeadStart(leadId, date) {
-  rescheduleAll();
+  safeReschedule();
   const open = piecesOf(leadId).filter((p) => !p.startedAt && !p.doneAt);
   if (!date) {
     db.prepare(`UPDATE job_pieces SET locked = 0 WHERE leadId = ? AND startedAt IS NULL`).run(leadId);
@@ -298,7 +328,7 @@ export function pinLeadStart(leadId, date) {
 
 // moved to In Progress from the board: its first unstarted visit started
 export function startFirstPiece(leadId, date) {
-  rescheduleAll();
+  safeReschedule();
   const pieces = piecesOf(leadId);
   if (pieces.some((p) => p.startedAt)) return;
   const first = pieces.sort((a, b) => firstPhase(a) - firstPhase(b) || String(a.startDate).localeCompare(String(b.startDate)))[0];

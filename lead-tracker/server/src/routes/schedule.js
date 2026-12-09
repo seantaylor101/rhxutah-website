@@ -25,7 +25,25 @@ import { isDateKey, workLabel } from "../../../shared/schedule.js";
 // adding and editing crews is owner-only.
 const router = Router();
 
+// If the scheduler itself trips on something, still send the crews so the
+// screen loads and crews can be set up; the error shows at the top.
 function snapshot(role = "owner") {
+  try {
+    return buildSnapshot(role);
+  } catch (err) {
+    console.error("schedule snapshot failed:", err);
+    return {
+      today: localDateKey(),
+      earliest: null,
+      crews: listCrews().map((c) => ({ ...c, lane: { crewId: c.id, order: [], openDays: [], window: [], bookedThrough: null, daysBooked: 0 } })),
+      jobs: [],
+      needs: [],
+      error: "The schedule couldn't be worked out just now. Crews can still be set up below.",
+    };
+  }
+}
+
+function buildSnapshot(role) {
   const s = rescheduleAll();
   const leadById = Object.fromEntries(s.leads.map((l) => [l.id, l]));
   const pieceById = Object.fromEntries(s.pieces.map((p) => [p.id, p]));
