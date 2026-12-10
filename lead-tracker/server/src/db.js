@@ -528,6 +528,12 @@ db.exec(`
   );
 `);
 
+// clock = time clock only (the original employee login). office = add and
+// update leads, without payroll, settings, or the schedule controls.
+if (!db.prepare(`PRAGMA table_info(employees)`).all().some((c) => c.name === "access")) {
+  db.exec(`ALTER TABLE employees ADD COLUMN access TEXT NOT NULL DEFAULT 'clock'`);
+}
+
 // one row per shift. clockOut NULL = still on the clock.
 // source: 'app' (tapped the button), 'manual' (owner added/edited it),
 //         'request' (employee said he forgot to clock in/out)
@@ -590,3 +596,8 @@ db.exec(`
   );
 `);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_payroll_submissions_period ON payroll_submissions (employeeId, periodStart)`);
+
+// the board loads every lead on open; these keep that scan and the
+// stage counts cheap as the file grows. Additive only.
+db.exec(`CREATE INDEX IF NOT EXISTS idx_leads_stage_archived ON leads (stage, archived)`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_leads_createdAt ON leads (createdAt)`);

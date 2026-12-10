@@ -217,7 +217,7 @@ export default function EmployeeApp({ employee, onLogout }) {
         <img src="/logo-mark.png" alt="" style={{ width: 32, height: 32, borderRadius: 6 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 17 }}>Time Clock</div>
-          <div style={{ fontSize: 12.5, opacity: 0.75 }}>{employee.name}</div>
+          <div style={{ fontSize: 12.5, opacity: 0.75 }}>{employee.name} · clock in and out here. Jobs and pay stay with the office.</div>
         </div>
         <button onClick={onLogout} style={{ ...btnSecondary, background: "rgba(255,255,255,0.12)", color: "#fff" }}>
           Sign out

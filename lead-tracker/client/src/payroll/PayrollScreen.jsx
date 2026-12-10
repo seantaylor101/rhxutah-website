@@ -102,6 +102,7 @@ export default function PayrollScreen({ onClose }) {
               >
                 {e.clockedIn && <span style={{ width: 8, height: 8, borderRadius: 4, background: "#3DDC84", display: "inline-block" }} />}
                 {e.name}
+                {e.access === "office" ? " · office" : ""}
                 {!e.active && " (off)"}
                 {e.pendingRequests > 0 && <span style={pill("#FBF1DF", C.amber)}>{e.pendingRequests}</span>}
               </button>
@@ -832,6 +833,7 @@ function SubmitSheet({ employee, report, payrollEmail, onClose, onSubmitted }) {
 function EmployeeSheet({ employee, onClose, onSaved }) {
   const [name, setName] = useState(employee?.name || "");
   const [rate, setRate] = useState(employee ? String(employee.hourlyRate) : "");
+  const [access, setAccess] = useState(employee?.access === "office" ? "office" : "clock");
   const [passcode, setPasscode] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -840,7 +842,7 @@ function EmployeeSheet({ employee, onClose, onSaved }) {
     setBusy(true);
     setErr("");
     try {
-      const body = { name, hourlyRate: Number(rate), ...(passcode ? { passcode } : {}), ...extra };
+      const body = { name, hourlyRate: Number(rate), access, ...(passcode ? { passcode } : {}), ...extra };
       onSaved(employee ? await api.editEmployee(employee.id, body) : await api.addEmployee(body));
     } catch (e) {
       setErr(e.message);
@@ -856,11 +858,16 @@ function EmployeeSheet({ employee, onClose, onSaved }) {
         <input value={name} onChange={(e) => setName(e.target.value)} style={input} placeholder="First and last name" />
         <label style={label}>Hourly rate ($)</label>
         <input value={rate} onChange={(e) => setRate(e.target.value)} type="number" inputMode="decimal" min="0" step="0.01" style={input} />
+        <label style={label}>What they see when they sign in</label>
+        <select value={access} onChange={(e) => setAccess(e.target.value)} style={input}>
+          <option value="clock">Crew — time clock only</option>
+          <option value="office">Office — leads and the schedule</option>
+        </select>
         <label style={label}>{employee ? "New passcode (leave blank to keep his current one)" : "His passcode (6+ characters)"}</label>
         <input value={passcode} onChange={(e) => setPasscode(e.target.value)} style={input} autoComplete="off" placeholder={employee ? "••••••" : "e.g. mike2026"} />
         <div style={{ fontSize: 12.5, color: C.muted, marginTop: 6, lineHeight: 1.5 }}>
-          He signs in at the same Lead Hammer address with this passcode and only sees his time clock — never leads, jobs, or
-          pay. Passcodes are stored scrambled, so write it down before you save.
+          Crew logins see only the time clock. Office logins can add leads and look at the schedule, not pay or settings.
+          Passcodes are stored scrambled, so write it down before you save.
         </div>
         {err && <div style={errorText}>{err}</div>}
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 18 }}>

@@ -16,6 +16,8 @@ import MeasureScreen from "./measure/MeasureScreen.jsx";
 import EmployeeApp from "./payroll/EmployeeApp.jsx";
 import PayrollScreen from "./payroll/PayrollScreen.jsx";
 import { ScheduleView, UpNextTile, relDay } from "./schedule/ScheduleView.jsx";
+import { AppShell, MoreMenu } from "./shell/AppShell.jsx";
+import TeamScreen from "./team/TeamScreen.jsx";
 import {
   jobTypeOf,
   businessDaysBetween,
@@ -1250,7 +1252,8 @@ function App() {
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState("");
   const [showAccountModal, setShowAccountModal] = useState(false);
-  const [showLeadSearch, setShowLeadSearch] = useState(false);
+  const [leadQuery, setLeadQuery] = useState("");
+  const [mineOnly, setMineOnly] = useState(false);
   const [view, setView] = useState("dashboard"); // 'dashboard' | 'goals' | 'metrics' | 'board' | 'archive' | 'warranty' | 'contacts' | 'calendar' | 'appointments' | 'schedule'
   const [warrantyRequests, setWarrantyRequests] = useState([]);
   const [contacts, setContacts] = useState([]);
@@ -1336,6 +1339,7 @@ function App() {
   const showPushPromptRef = useRef(false);
   const showGoalPromptRef = useRef(false);
   const editable = role === "owner";
+  const canIntake = role === "owner" || role === "office";
 
   // installed PWAs get suspended in the background instead of reloading, so
   // a device can sit on a build from days ago until it's force-quit — check
@@ -1445,7 +1449,7 @@ function App() {
   // owner-only address book — never fetched for a viewer session, so it
   // never even reaches a device signed in as the project manager
   const loadContacts = useCallback(async () => {
-    if (role !== "owner") return;
+    if (role !== "owner" && role !== "office") return;
     try {
       const data = await api.listContacts();
       setContacts(data);
@@ -1788,10 +1792,10 @@ function App() {
     setShowPushPrompt(false);
   };
 
-  const addLead = async (name, job, phone, email, source, sourceOther, insurance) => {
+  const addLead = async ({ name, job, phone, email, address, source, sourceOther, insurance }) => {
     if (!name.trim() || !source) return;
     try {
-      const lead = await api.addLead({ name, job, phone, email, source, sourceOther, insurance: !!insurance });
+      const lead = await api.addLead({ name, job, phone, email, address, source, sourceOther, insurance: !!insurance });
       leadsVersionRef.current++;
       setLeads((prev) => [lead, ...(prev || [])]);
       setShowAdd(false);
@@ -2207,22 +2211,28 @@ function App() {
       .sort((a, b) => new Date(a.appointmentAt) - new Date(b.appointmentAt))[0] || null;
   }, [leads]);
 
-  const visible = useMemo(
-    () =>
-      (leads || [])
-        .filter((l) => !l.archived && l.stage === activeStage)
-        .sort((a, b) => {
-          // Completed: most recently finished job on top, oldest at the
-          // bottom (ties, e.g. two jobs finished the same day, fall back to
-          // newest lead first like every other column)
-          if (activeStage === "completed") {
-            const byDone = new Date(b.completedAt || 0) - new Date(a.completedAt || 0);
-            if (byDone) return byDone;
-          }
-          return new Date(b.createdAt) - new Date(a.createdAt);
-        }),
-    [leads, activeStage]
-  );
+  const visible = useMemo(() => {
+    const q = leadQuery.trim().toLowerCase();
+    return (leads || [])
+      .filter((l) => {
+        if (q) {
+          const hay = [l.name, l.job, l.phone, l.email, l.address].join(" ").toLowerCase();
+          return hay.includes(q);
+        }
+        if (l.archived) return false;
+        if (l.stage !== activeStage) return false;
+        if (mineOnly && role === "viewer" && !isMyJob(l, role)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const stageForSort = q ? a.stage : activeStage;
+        if (!q && stageForSort === "completed") {
+          const byDone = new Date(b.completedAt || 0) - new Date(a.completedAt || 0);
+          if (byDone) return byDone;
+        }
+        return new Date(b.createdAt) - new Date(a.createdAt);
+      });
+  }, [leads, activeStage, leadQuery, mineOnly, role]);
 
   // FLIP animation: when a lead leaves this stage's list (moved to another
   // bucket) or reorders within it (a date edit changed its sort position),
@@ -2393,7 +2403,23 @@ function App() {
   }
 
   return (
-    <div style={shell}>
+    <AppShell
+      role={role}
+      view={view}
+      onNavigate={setView}
+      onNewLead={canIntake ? () => setShowAdd(true) : null}
+      onOpenAccount={() => setShowAccountModal(true)}
+      onOpenSettings={() => setShowSettingsModal(true)}
+      onOpenPayroll={() => setShowPayroll(true)}
+      alerts={
+        <NotificationBell
+          onOpenLead={navigateToLead}
+          btnStyle={headerIconBtn}
+          iconSize={18}
+          iconColor="#fff"
+        />
+      }
+    >
       <style>{`
         * { box-sizing: border-box; }
         input, textarea, button { font-family: inherit; }
@@ -2429,215 +2455,23 @@ function App() {
         </button>
       )}
 
-      <header style={header}>
-        {/* hamburger pinned to the top-right corner, out of the tile row —
-            keeps Dashboard/Activity/Alerts to 3 tiles that fit one row
-            instead of wrapping, and matches the usual top-right menu spot.
-            Styled the same dark-card/red-icon way as the tiles so it still
-            reads as part of the same button family. */}
-        <div style={{ position: "absolute", top: 18, right: 20 }}>
-          <HeaderMenu
-            editable={editable}
-            onOpenSettings={() => setShowSettingsModal(true)}
-            onOpenContacts={() => setView("contacts")}
-            onOpenPayroll={() => setShowPayroll(true)}
-            onOpenAccount={() => setShowAccountModal(true)}
-            btnStyle={headerCornerBtn}
-            iconColor={COLORS.heroRed}
-          />
-        </div>
-        {/* logo as its own left column, spanning the full height of
-            everything else stacked to its right — matches the reference
-            design's layout instead of stacking the logo in its own row */}
-        <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
-          <img
-            src="/logo-badge.png"
-            alt="Lead Hammer"
-            style={{ width: 118, height: "auto", flexShrink: 0, alignSelf: "flex-start" }}
-          />
-          <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 10 }}>
-            {/* paddingRight keeps this clear of the absolutely-positioned
-                corner hamburger, which floats over this top area */}
-            <div style={{ paddingRight: 56 }}>
-              <div
-                style={{
-                  fontFamily: FONT_DISPLAY,
-                  fontWeight: 800,
-                  fontStyle: "italic",
-                  fontSize: 21,
-                  lineHeight: 1.05,
-                  color: "#fff",
-                  textTransform: "uppercase",
-                  letterSpacing: 0.5,
-                }}
-              >
-                Lead Hammer
-              </div>
-              <div
-                style={{
-                  fontFamily: FONT_UTIL,
-                  fontWeight: 700,
-                  fontSize: 10.5,
-                  letterSpacing: 1,
-                  color: "rgba(255,255,255,0.55)",
-                  textTransform: "uppercase",
-                  marginTop: 4,
-                }}
-              >
-                Build<span style={{ color: COLORS.heroRed }}>.</span> Track
-                <span style={{ color: COLORS.heroRed }}>.</span> Close
-                <span style={{ color: COLORS.heroRed }}>.</span>
-              </div>
-            </div>
-
-            {/* primary nav — always visible, icon-over-label tiles; wraps to
-                a 2nd row on narrow phones rather than shrinking illegibly */}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-              <button onClick={() => setView("dashboard")} style={headerTile} aria-label="Dashboard">
-                <Home size={20} color={COLORS.heroRed} strokeWidth={2} />
-                <span style={headerTileLabel}>Dashboard</span>
-              </button>
-              <button onClick={() => setView("schedule")} style={headerTile} aria-label="Schedule">
-                <Calendar size={20} color={COLORS.heroRed} strokeWidth={2} />
-                <span style={headerTileLabel}>Schedule</span>
-              </button>
-              <button onClick={() => setView("archive")} style={headerTile} aria-label="Activity">
-                <History size={20} color={COLORS.heroRed} strokeWidth={2} />
-                <span style={headerTileLabel}>Activity</span>
-              </button>
-              <button onClick={() => setShowLeadSearch(true)} style={headerTile} aria-label="Search leads">
-                <Search size={20} color={COLORS.heroRed} strokeWidth={2} />
-                <span style={headerTileLabel}>Search</span>
-              </button>
-              <NotificationBell
-                onOpenLead={navigateToLead}
-                btnStyle={headerTile}
-                iconSize={20}
-                iconColor={COLORS.heroRed}
-                label="Alerts"
-              />
-            </div>
-
-            {/* New Lead is always available (not just on the board view) —
-                it's the header's main CTA now, not a board-only control */}
-            <div style={{ display: "flex", alignItems: "center" }}>
-              {view === "warranty" ? (
-                // WarrantyView renders its own in-content title + back control
-                <div />
-              ) : editable ? (
-                <button onClick={() => setShowAdd(true)} style={heroNewLeadBtn} aria-label="Add new lead">
-                  <Plus size={18} strokeWidth={2.5} />
-                  New Lead
-                </button>
-              ) : view === "board" ? (
-                <div style={viewBadge}>
-                  <Eye size={13} color={COLORS.mutedOnDark} />
-                  <span>View only</span>
-                </div>
-              ) : (
-                <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 15, color: COLORS.surface }}>
-                  {view === "dashboard"
-                    ? "Dashboard"
-                    : view === "goals"
-                    ? "Your Goals"
-                    : view === "metrics"
-                    ? "Performance Metrics"
-                    : view === "calendar"
-                    ? "Job Calendar"
-                    : view === "schedule"
-                    ? "Schedule"
-                    : view === "appointments"
-                    ? "Appointments"
-                    : view === "archive"
-                    ? "Archive"
-                    : ""}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {view === "dashboard" ? (
-        <DashboardView
-          editable={editable}
+      {view === "more" ? (
+        <MoreMenu
           role={role}
-          settings={settings}
-          stats={stats}
-          counts={counts}
+          onNavigate={setView}
+          onOpenAccount={() => setShowAccountModal(true)}
+          onOpenSettings={() => setShowSettingsModal(true)}
+          onOpenPayroll={() => setShowPayroll(true)}
           openWarrantyCount={openWarrantyCount}
-          upcomingAppointment={upcomingAppointment}
-          myMetrics={allSourcesMetrics}
-          leads={leads}
-          onOpenGoals={() => setView("goals")}
-          onOpenMetrics={() => setView("metrics")}
-          onOpenBoard={() => setView("board")}
-          onOpenWarranty={() => setView("warranty")}
-          onOpenCalendar={() => setView("calendar")}
-          onOpenSchedule={() => setView("schedule")}
-          onOpenAppointments={() => setView("appointments")}
-          onOpenLead={navigateToLead}
-          onOpenLeadProfile={(id) => {
-            navigateToLead(id);
-            setProfileLeadId(id);
-          }}
         />
-      ) : view === "schedule" ? (
-        <ScheduleView
-          editable={editable}
-          onOpenLead={(id) => {
-            navigateToLead(id);
-            setProfileLeadId(id);
-          }}
-        />
-      ) : view === "calendar" ? (
-        <CalendarView
-          leads={leads}
-          allMetrics={allSourcesMetrics}
-          role={role}
-          warrantyRequests={warrantyRequests}
-          onOpenLead={navigateToLead}
-          onOpenWarranty={openWarrantyFromCalendar}
-        />
-      ) : view === "appointments" ? (
-        <AppointmentsView
-          leads={leads}
-          onOpenLead={(id) => {
-            navigateToLead(id);
-            setProfileLeadId(id);
-          }}
-        />
-      ) : view === "goals" ? (
-        <GoalsView
-          settings={settings}
-          onSaveSettings={saveSettings}
-          myMetrics={allSourcesMetrics}
-          wonThisMonth={stats.wonMonth}
-        />
-      ) : view === "metrics" ? (
-        <MetricsView leads={leads} overheadPercent={settings.overheadPercent} />
-      ) : view === "contacts" && editable ? (
-        <ContactsView contacts={contacts} onDelete={deleteContact} />
-      ) : view === "warranty" ? (
-        <WarrantyView
-          requests={warrantyRequests}
-          editable={editable}
-          canMove={!!role}
-          onMove={moveWarrantyRequest}
-          onEditField={editWarrantyField}
-          onDelete={deleteWarrantyRequest}
-          onAdd={addWarrantyRequest}
-          onUploadPhotos={uploadWarrantyPhotos}
-          onDeletePhoto={deleteWarrantyPhoto}
-          onBack={() => setView("dashboard")}
-          focus={warrantyFocus}
-          contacts={contacts}
-          mapsPreference={mapsPreference}
-        />
-      ) : (
+      ) : view === "team" && editable ? (
+        <TeamScreen onOpenPayroll={() => setShowPayroll(true)} />
+      ) : view === "dashboard" ? (
+        <>
+        {editable && (
         <>
       {/* weekly / monthly counters — 2x2: this month, 2 weeks ago / last week, this week */}
-      <div style={statsGrid}>
+      <div className="lh-stats" style={statsGrid}>
         <button
           onClick={() =>
             setDrilldown({
@@ -2775,6 +2609,87 @@ function App() {
         </div>
       )}
 
+        </>
+        )}
+        <DashboardView
+          editable={editable}
+          role={role}
+          settings={settings}
+          stats={stats}
+          counts={counts}
+          openWarrantyCount={openWarrantyCount}
+          upcomingAppointment={upcomingAppointment}
+          myMetrics={allSourcesMetrics}
+          leads={leads}
+          onOpenGoals={() => setView("goals")}
+          onOpenMetrics={() => setView("metrics")}
+          onOpenBoard={() => setView("board")}
+          onOpenWarranty={() => setView("warranty")}
+          onOpenCalendar={() => setView("calendar")}
+          onOpenSchedule={() => setView("schedule")}
+          onOpenAppointments={() => setView("appointments")}
+          onOpenLead={navigateToLead}
+          onOpenLeadProfile={(id) => {
+            navigateToLead(id);
+            setProfileLeadId(id);
+          }}
+        />
+        </>
+      ) : view === "schedule" ? (
+        <ScheduleView
+          editable={editable}
+          readOnly={role === "office"}
+          onOpenLead={(id) => {
+            navigateToLead(id);
+            setProfileLeadId(id);
+          }}
+        />
+      ) : view === "calendar" ? (
+        <CalendarView
+          leads={leads}
+          allMetrics={allSourcesMetrics}
+          role={role}
+          warrantyRequests={warrantyRequests}
+          onOpenLead={navigateToLead}
+          onOpenWarranty={openWarrantyFromCalendar}
+        />
+      ) : view === "appointments" ? (
+        <AppointmentsView
+          leads={leads}
+          onOpenLead={(id) => {
+            navigateToLead(id);
+            setProfileLeadId(id);
+          }}
+        />
+      ) : view === "goals" ? (
+        <GoalsView
+          settings={settings}
+          onSaveSettings={saveSettings}
+          myMetrics={allSourcesMetrics}
+          wonThisMonth={stats.wonMonth}
+        />
+      ) : view === "metrics" ? (
+        <MetricsView leads={leads} overheadPercent={settings.overheadPercent} />
+      ) : view === "contacts" && editable ? (
+        <ContactsView contacts={contacts} onDelete={deleteContact} />
+      ) : view === "warranty" ? (
+        <WarrantyView
+          requests={warrantyRequests}
+          editable={editable}
+          canMove={role === "owner" || role === "viewer"}
+          onMove={moveWarrantyRequest}
+          onEditField={editWarrantyField}
+          onDelete={deleteWarrantyRequest}
+          onAdd={addWarrantyRequest}
+          onUploadPhotos={uploadWarrantyPhotos}
+          onDeletePhoto={deleteWarrantyPhoto}
+          onBack={() => setView("more")}
+          focus={warrantyFocus}
+          contacts={contacts}
+          mapsPreference={mapsPreference}
+        />
+      ) : (
+        <>
       {error && (
         <div style={{ background: "#FBEAE7", color: "#8C2F24", fontSize: 13, padding: "8px 16px", fontFamily: FONT_BODY }}>
           {error}
@@ -2783,14 +2698,41 @@ function App() {
 
       {view === "board" ? (
         <>
-          {/* stage tabs */}
-          <div style={tabsRow}>
+          <div style={{ padding: "12px 16px 0" }}>
+            <input
+              value={leadQuery}
+              onChange={(e) => setLeadQuery(e.target.value)}
+              placeholder="Search name, phone, job, or address"
+              aria-label="Search leads"
+              style={{ ...modalInput, marginTop: 0 }}
+            />
+            {leadQuery.trim() && (
+              <div style={{ fontFamily: FONT_UTIL, fontSize: 12.5, color: COLORS.muted, marginTop: 6 }}>
+                {visible.length} match{visible.length === 1 ? "" : "es"} across every stage
+              </div>
+            )}
+          </div>
+          {/* stage tabs — one scrolling row so the list starts on screen */}
+          <div className="lh-stages">
+            {role === "viewer" && (
+              <button
+                onClick={() => { setLeadQuery(""); setMineOnly((v) => !v); }}
+                style={{
+                  ...tabBtn,
+                  background: mineOnly ? COLORS.ink : "transparent",
+                  color: mineOnly ? "#fff" : COLORS.ink,
+                  borderColor: COLORS.ink,
+                }}
+              >
+                My jobs
+              </button>
+            )}
             {STAGES.map((s) => {
-              const active = s.key === activeStage;
+              const active = !leadQuery.trim() && s.key === activeStage;
               return (
                 <button
                   key={s.key}
-                  onClick={() => setActiveStage(s.key)}
+                  onClick={() => { setLeadQuery(""); setActiveStage(s.key); }}
                   style={{
                     ...tabBtn,
                     background: active ? s.color : "transparent",
@@ -2838,7 +2780,7 @@ function App() {
             </button>
           </div>
 
-          {/* stage nav arrows + heading */}
+          {!leadQuery.trim() && (
           <div style={stageHeadRow}>
             <button
               onClick={() => stageIdx > 0 && setActiveStage(STAGES[stageIdx - 1].key)}
@@ -2869,6 +2811,7 @@ function App() {
               <ChevronRight size={18} color={COLORS.ink} />
             </button>
           </div>
+          )}
 
           {/* cards */}
           <main style={cardsWrap}>
@@ -2877,13 +2820,15 @@ function App() {
                 <div
                   style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, color: COLORS.ink, fontSize: 15, marginBottom: 4 }}
                 >
-                  Nothing here yet
+                  {leadQuery.trim() ? "No matches" : "Nothing here yet"}
                 </div>
                 <div style={{ fontFamily: FONT_BODY, color: COLORS.muted, fontSize: 13 }}>
-                  {activeStage === "new"
-                    ? "Tap “New Lead” to log one."
+                  {leadQuery.trim()
+                    ? `Nothing matches “${leadQuery.trim()}”.`
+                    : activeStage === "new"
+                    ? "Tap New lead to log one."
                     : activeStage === "insurance"
-                    ? "Check “Insurance job” when logging a new lead to put it here."
+                    ? "Check Insurance job when logging a new lead to put it here."
                     : "Leads land here once they move through the board."}
                 </div>
               </div>
@@ -2898,6 +2843,7 @@ function App() {
                   onDelete={deleteLead}
                   editable={editable}
                   role={role}
+                  showStage={!!leadQuery.trim()}
                   highlighted={lead.id === highlightedLeadId}
                   onOpenReport={setReportLead}
                   onLogFollowup={logFollowup}
@@ -3021,16 +2967,6 @@ function App() {
           onSetMapsPreference={setMapsPreference}
         />
       )}
-      {showLeadSearch && (
-        <LeadSearchModal
-          leads={leads || []}
-          onSelect={(id) => {
-            setShowLeadSearch(false);
-            navigateToLead(id);
-          }}
-          onClose={() => setShowLeadSearch(false)}
-        />
-      )}
       {showPayroll && editable && <PayrollScreen onClose={() => setShowPayroll(false)} />}
 
       {showSettingsModal && (
@@ -3111,7 +3047,7 @@ function App() {
           onClose={() => setDrilldown(null)}
         />
       )}
-    </div>
+    </AppShell>
   );
 }
 
@@ -3289,8 +3225,11 @@ function LoginScreen({ onLogin }) {
         <img
           src="/logo-hero.jpg"
           alt="Lead Hammer"
-          style={{ width: "100%", maxWidth: 260, display: "block", margin: "0 auto 20px", borderRadius: 12 }}
+          style={{ width: "100%", maxWidth: 220, display: "block", margin: "0 auto 16px", borderRadius: 12 }}
         />
+        <div style={{ fontFamily: FONT_BODY, fontSize: 13.5, color: COLORS.muted, textAlign: "center", marginBottom: 14, lineHeight: 1.45 }}>
+          Crew, office, and the project manager each sign in with their own passcode.
+        </div>
         <label style={modalLabel}>Passcode</label>
         <input
           type="password"
@@ -4009,7 +3948,7 @@ function AccountModal({ role, onSwitch, onLogout, onClose, mapsPreference, onSet
           </button>
         </div>
         <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: COLORS.muted, marginBottom: 16 }}>
-          Signed in as <strong style={{ color: COLORS.ink }}>{role === "owner" ? "Editor" : "Viewer"}</strong> on
+          Signed in as <strong style={{ color: COLORS.ink }}>{role === "owner" ? "Owner" : role === "office" ? "Office" : "Project manager"}</strong> on
           this device.
         </div>
 
@@ -4698,8 +4637,8 @@ function DashboardView({
         </DashboardTile>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <DashboardTile onClick={onOpenBoard} icon={<Grid size={15} color={COLORS.info} />} title="Job Board" accent={COLORS.info}>
+      <div style={{ display: "grid", gridTemplateColumns: role === "owner" ? "1fr 1fr" : "1fr", gap: 12 }}>
+        <DashboardTile onClick={onOpenBoard} icon={<Grid size={15} color={COLORS.info} />} title="Leads" accent={COLORS.info}>
           <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 22, color: COLORS.ink }}>
             {activeLeadsCount}
             <span style={{ fontFamily: FONT_BODY, fontWeight: 400, fontSize: 13, color: COLORS.muted }}> active</span>
@@ -4709,7 +4648,7 @@ function DashboardView({
           </div>
         </DashboardTile>
 
-        <DashboardTile onClick={onOpenMetrics} icon={<TrendingUp size={15} color={COLORS.accent} />} title="Metrics" accent={COLORS.accent}>
+        {role === "owner" && <DashboardTile onClick={onOpenMetrics} icon={<TrendingUp size={15} color={COLORS.accent} />} title="Metrics" accent={COLORS.accent}>
           {myMetrics.closeRateSample ? (
             <>
               <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 22, color: COLORS.ink }}>
@@ -4722,7 +4661,7 @@ function DashboardView({
           ) : (
             <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: COLORS.muted }}>Not enough data yet</div>
           )}
-        </DashboardTile>
+        </DashboardTile>}
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -4764,20 +4703,6 @@ function DashboardView({
           )}
         </DashboardTile>
       </div>
-
-      <DashboardTile
-        onClick={onOpenCalendar}
-        icon={<Calendar size={16} color={COLORS.progress} />}
-        title="Job Calendar"
-        accent={COLORS.progress}
-        big
-      >
-        <div style={{ fontFamily: FONT_UTIL, fontSize: 12.5, color: COLORS.muted }}>
-          {(counts.won || 0) + (counts.progress || 0) > 0
-            ? `${counts.won || 0} won, ${counts.progress || 0} in progress — tap to see the schedule`
-            : "See every won job laid out on a calendar, sized by projected build time"}
-        </div>
-      </DashboardTile>
 
       <ActivityFeed role={role} />
 
@@ -7780,6 +7705,7 @@ function LeadTicket({
   onDelete,
   editable,
   role,
+  showStage,
   highlighted,
   onOpenReport,
   onLogFollowup,
@@ -7814,6 +7740,12 @@ function LeadTicket({
   const [editingWorkDaysEst, setEditingWorkDaysEst] = useState(false);
   const [workDaysEstDraft, setWorkDaysEstDraft] = useState(lead.actualWorkDays != null ? String(lead.actualWorkDays) : "");
   const [confirmDel, setConfirmDel] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(!!highlighted);
+  useEffect(() => {
+    if (highlighted) setDetailsOpen(true);
+  }, [highlighted]);
+  const showDetails = detailsOpen;
+  const contactEditable = editable || role === "office";
 
   const stage = STAGES.find((s) => s.key === lead.stage);
 
@@ -7989,6 +7921,11 @@ function LeadTicket({
             >
               {lead.name}
             </div>
+            {showStage && (
+              <span style={{ flexShrink: 0, fontFamily: FONT_UTIL, fontSize: 10.5, fontWeight: 700, color: lead.archived ? COLORS.muted : stage?.color || COLORS.muted, background: (lead.archived ? COLORS.muted : stage?.color || COLORS.muted) + "22", borderRadius: 6, padding: "2px 6px" }}>
+                {lead.archived ? "Archived" : stage?.short || lead.stage}
+              </span>
+            )}
             {lead.insurance && lead.stage !== "insurance" && (
               <span
                 style={{
@@ -8017,10 +7954,10 @@ function LeadTicket({
           )}
         </div>
 
-        {/* job — separate from the client's name */}
-        <div
+        {/* job — the one-line description on the list */}
+        {(lead.job || showDetails || editingJob) && <div
           onClick={
-            !editingJob && editable
+            !editingJob && contactEditable
               ? () => {
                   setJobDraft(lead.job || "");
                   setEditingJob(true);
@@ -8032,7 +7969,7 @@ function LeadTicket({
             display: "flex",
             alignItems: "center",
             gap: 6,
-            cursor: !editingJob && editable ? "pointer" : "default",
+            cursor: !editingJob && contactEditable ? "pointer" : "default",
           }}
         >
           {!editingJob ? (
@@ -8057,13 +7994,15 @@ function LeadTicket({
               </button>
             </>
           )}
-        </div>
+        </div>}
+
+
 
         {/* phone — tap the number to call, tap elsewhere in the row to edit */}
-        {(lead.phone || editable) && (
+        {(lead.phone || editingPhone || (showDetails && contactEditable)) && (
           <div
             onClick={
-              !editingPhone && editable
+              !editingPhone && contactEditable
                 ? () => {
                     setPhoneDraft(lead.phone || "");
                     setEditingPhone(true);
@@ -8075,7 +8014,7 @@ function LeadTicket({
               display: "flex",
               alignItems: "center",
               gap: 6,
-              cursor: !editingPhone && editable ? "pointer" : "default",
+              cursor: !editingPhone && contactEditable ? "pointer" : "default",
             }}
           >
             {!editingPhone ? (
@@ -8108,7 +8047,7 @@ function LeadTicket({
                   {/* the number and call/text icons above all stopPropagation to
                   avoid triggering edit mode, which can leave no empty row space
                   left to tap on a phone screen — so give edit its own explicit target */}
-                  {editable && (
+                  {contactEditable && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -8147,74 +8086,11 @@ function LeadTicket({
           </div>
         )}
 
-        {/* email — tap the address to compose, tap elsewhere in the row to edit */}
-        {(lead.email || editable) && (
-          <div
-            onClick={
-              !editingEmail && editable
-                ? () => {
-                    setEmailDraft(lead.email || "");
-                    setEditingEmail(true);
-                  }
-                : undefined
-            }
-            style={{
-              marginTop: 6,
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              cursor: !editingEmail && editable ? "pointer" : "default",
-            }}
-          >
-            {!editingEmail ? (
-              lead.email ? (
-                <a
-                  href={`mailto:${lead.email}`}
-                  onClick={(e) => e.stopPropagation()}
-                  style={{
-                    fontFamily: FONT_UTIL,
-                    fontSize: 14,
-                    color: COLORS.accent,
-                    fontWeight: 600,
-                    textDecoration: "none",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    maxWidth: 220,
-                  }}
-                >
-                  {lead.email}
-                </a>
-              ) : (
-                <span style={{ fontFamily: FONT_UTIL, fontSize: 14, color: "#B8B0A0" }}>No email set</span>
-              )
-            ) : (
-              <>
-                <input
-                  autoFocus
-                  type="email"
-                  value={emailDraft}
-                  onChange={(e) => setEmailDraft(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && saveEmail()}
-                  placeholder="e.g. name@example.com"
-                  style={{ ...inlineInput, flex: 1 }}
-                />
-                <button onClick={saveEmail} style={{ ...iconBtn, background: COLORS.accent }} aria-label="Save email">
-                  <Check size={18} color="#fff" />
-                </button>
-                <button onClick={() => setEditingEmail(false)} style={{ ...iconBtn, background: "#B8B0A0" }} aria-label="Cancel email edit">
-                  <X size={18} color="#fff" />
-                </button>
-              </>
-            )}
-          </div>
-        )}
-
         {/* address — tap it to open turn-by-turn directions in this device's preferred maps app, tap elsewhere in the row to edit */}
-        {(lead.address || editable) && (
+        {(lead.address || editingAddress || (showDetails && contactEditable)) && (
           <div
             onClick={
-              !editingAddress && editable
+              !editingAddress && contactEditable
                 ? () => {
                     setAddressDraft(lead.address || "");
                     setEditingAddress(true);
@@ -8226,7 +8102,7 @@ function LeadTicket({
               display: "flex",
               alignItems: "center",
               gap: 6,
-              cursor: !editingAddress && editable ? "pointer" : "default",
+              cursor: !editingAddress && contactEditable ? "pointer" : "default",
             }}
           >
             {!editingAddress ? (
@@ -8276,16 +8152,80 @@ function LeadTicket({
           </div>
         )}
 
-        {/* sales appointment — editable at any stage in case it needs rescheduling;
+        {showDetails && (<>
+        {/* email — tap the address to compose, tap elsewhere in the row to edit */}
+        {(lead.email || contactEditable) && (
+          <div
+            onClick={
+              !editingEmail && contactEditable
+                ? () => {
+                    setEmailDraft(lead.email || "");
+                    setEditingEmail(true);
+                  }
+                : undefined
+            }
+            style={{
+              marginTop: 6,
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              cursor: !editingEmail && contactEditable ? "pointer" : "default",
+            }}
+          >
+            {!editingEmail ? (
+              lead.email ? (
+                <a
+                  href={`mailto:${lead.email}`}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    fontFamily: FONT_UTIL,
+                    fontSize: 14,
+                    color: COLORS.accent,
+                    fontWeight: 600,
+                    textDecoration: "none",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    maxWidth: 220,
+                  }}
+                >
+                  {lead.email}
+                </a>
+              ) : (
+                <span style={{ fontFamily: FONT_UTIL, fontSize: 14, color: "#B8B0A0" }}>No email set</span>
+              )
+            ) : (
+              <>
+                <input
+                  autoFocus
+                  type="email"
+                  value={emailDraft}
+                  onChange={(e) => setEmailDraft(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && saveEmail()}
+                  placeholder="e.g. name@example.com"
+                  style={{ ...inlineInput, flex: 1 }}
+                />
+                <button onClick={saveEmail} style={{ ...iconBtn, background: COLORS.accent }} aria-label="Save email">
+                  <Check size={18} color="#fff" />
+                </button>
+                <button onClick={() => setEditingEmail(false)} style={{ ...iconBtn, background: "#B8B0A0" }} aria-label="Cancel email edit">
+                  <X size={18} color="#fff" />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* sales appointment — contactEditable at any stage in case it needs rescheduling;
             drives the 7am-of push reminder and the Apple Calendar feed */}
         <div style={{ marginTop: 10 }}>
           <div
-            onClick={!editingAppointment && editable ? openAppointmentEdit : undefined}
+            onClick={!editingAppointment && contactEditable ? openAppointmentEdit : undefined}
             style={{
               display: "flex",
               alignItems: "center",
               gap: 6,
-              cursor: !editingAppointment && editable ? "pointer" : "default",
+              cursor: !editingAppointment && contactEditable ? "pointer" : "default",
             }}
           >
             <span style={{ fontFamily: FONT_UTIL, fontSize: 13, color: "#8A8478" }}>Appointment</span>
@@ -8352,12 +8292,12 @@ function LeadTicket({
         {/* source — can be corrected at any stage, not just at intake */}
         <div style={{ marginTop: 6 }}>
           <div
-            onClick={!editingSource && editable ? openSourceEdit : undefined}
+            onClick={!editingSource && contactEditable ? openSourceEdit : undefined}
             style={{
               display: "flex",
               alignItems: "center",
               gap: 6,
-              cursor: !editingSource && editable ? "pointer" : "default",
+              cursor: !editingSource && contactEditable ? "pointer" : "default",
             }}
           >
             <span style={{ fontFamily: FONT_UTIL, fontSize: 13, color: "#8A8478" }}>Source</span>
@@ -8660,15 +8600,25 @@ function LeadTicket({
           </div>
         )}
 
+        </>)}
+
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((v) => !v)}
+          style={{ marginTop: 8, background: "none", border: "none", padding: 0, fontFamily: FONT_BODY, fontWeight: 700, fontSize: 13, color: COLORS.accent, cursor: "pointer" }}
+        >
+          {showDetails ? "Hide details" : "Details"}
+        </button>
+
         {/* actions — owners get the full stage-move row; the project manager
             (viewer) also gets to schedule a won job, start a scheduled job,
             and advance an in-progress job to completed — ActionRow's
             per-stage switch already limits each of those to just the one
             relevant button for that stage */}
-        {(editable ||
+        {(editable || role === "office" ||
           (role === "viewer" &&
             (lead.stage === "won" || lead.stage === "scheduled" || lead.stage === "progress"))) && (
-          <ActionRow lead={lead} onMove={onMove} onOpenReport={editable ? onOpenReport : undefined} settings={settings} editable={editable} />
+          <ActionRow lead={lead} onMove={onMove} onOpenReport={editable ? onOpenReport : undefined} settings={settings} editable={editable} office={role === "office"} />
         )}
 
         {lead.stage === "insurance" && (
@@ -8687,7 +8637,7 @@ function LeadTicket({
           />
         )}
 
-        <JobProfileButton lead={lead} onOpen={() => onOpenProfile(lead.id)} />
+        {showDetails && <JobProfileButton lead={lead} onOpen={() => onOpenProfile(lead.id)} />}
       </div>
     </div>
     {showWorkDaysPrompt && (
@@ -12187,7 +12137,7 @@ function FollowUpSection({ lead, onLog, onRemove }) {
   );
 }
 
-function ActionRow({ lead, onMove, onOpenReport, settings, editable }) {
+function ActionRow({ lead, onMove, onOpenReport, settings, editable, office }) {
   const [confirmStage, setConfirmStage] = useState(null);
   const [pendingCompleteDate, setPendingCompleteDate] = useState(null);
   const [showWorkDays, setShowWorkDays] = useState(false);
@@ -12236,7 +12186,10 @@ function ActionRow({ lead, onMove, onOpenReport, settings, editable }) {
   );
 
   let actions = [];
-  switch (lead.stage) {
+  if (office) {
+    if (lead.stage === "new") actions = [btn("Bid sent", "bid"), btn("Lost", "lost", "secondary")];
+    else if (lead.stage === "bid" || lead.stage === "insurance") actions = [btn("Lost", "lost", "secondary")];
+  } else switch (lead.stage) {
     case "new":
       actions = [btn("Bid sent", "bid")];
       break;
@@ -12442,18 +12395,20 @@ function AddLeadModal({ onAdd, onClose, contacts }) {
   const [name, setName] = useState("");
   const [job, setJob] = useState("");
   const [phone, setPhone] = useState("");
+  const [address, setAddress] = useState("");
   const [email, setEmail] = useState("");
   const [source, setSource] = useState("");
   const [sourceOther, setSourceOther] = useState("");
   const [insurance, setInsurance] = useState(false);
+  const [more, setMore] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [showContactPicker, setShowContactPicker] = useState(false);
 
-  const canSubmit = name.trim() && source && (source !== "other" || sourceOther.trim());
+  const canSubmit = name.trim() && phone.trim() && source && (source !== "other" || sourceOther.trim());
 
   const submit = () => {
     if (!canSubmit) return;
-    onAdd(name, job, phone, email, source, sourceOther, insurance);
+    onAdd({ name, job, phone, email, address, source, sourceOther, insurance });
   };
 
   // repeat-customer autofill — matched against the owner's auto-saved
@@ -12468,6 +12423,7 @@ function AddLeadModal({ onAdd, onClose, contacts }) {
     setName(c.name);
     if (c.phone) setPhone(c.phone);
     if (c.email) setEmail(c.email);
+    if (c.address) setAddress(c.address);
     setShowSuggestions(false);
   };
 
@@ -12566,41 +12522,49 @@ function AddLeadModal({ onAdd, onClose, contacts }) {
             </div>
           )}
         </div>
-        <label style={modalLabel}>Job</label>
-        <input
-          value={job}
-          onChange={(e) => setJob(e.target.value)}
-          placeholder="e.g. Gutters, Lehi"
-          style={modalInput}
-          onKeyDown={(e) => e.key === "Enter" && canSubmit && submit()}
-        />
-        <label style={modalLabel}>Phone (optional)</label>
+        <label style={modalLabel}>Phone</label>
         <input
           type="tel"
           value={phone}
           onChange={(e) => setPhone(e.target.value)}
-          placeholder="e.g. (801) 555-0123"
+          placeholder="(801) 555-0123"
           style={modalInput}
           onKeyDown={(e) => e.key === "Enter" && canSubmit && submit()}
         />
-        <label style={modalLabel}>Email (optional)</label>
+        <label style={modalLabel}>Address</label>
         <input
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="e.g. name@example.com"
+          value={address}
+          onChange={(e) => setAddress(e.target.value)}
+          placeholder="123 Main St, Lehi, UT"
           style={modalInput}
           onKeyDown={(e) => e.key === "Enter" && canSubmit && submit()}
         />
-        <label style={modalLabel}>Lead source</label>
-        <select value={source} onChange={(e) => setSource(e.target.value)} style={{ ...modalInput, appearance: "auto" }}>
-          <option value="">Select a source…</option>
+        <label style={modalLabel}>What do they need?</label>
+        <input
+          value={job}
+          onChange={(e) => setJob(e.target.value)}
+          placeholder="Gutters, siding, stucco…"
+          style={modalInput}
+          onKeyDown={(e) => e.key === "Enter" && canSubmit && submit()}
+        />
+        <label style={modalLabel}>Where did they come from?</label>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
           {SOURCES.map((s) => (
-            <option key={s.key} value={s.key}>
-              {s.label}
-            </option>
+            <button
+              key={s.key}
+              type="button"
+              onClick={() => setSource(s.key)}
+              style={{
+                ...tabBtn,
+                background: source === s.key ? COLORS.accent : "transparent",
+                color: source === s.key ? "#fff" : COLORS.ink,
+                borderColor: source === s.key ? COLORS.accent : COLORS.border,
+              }}
+            >
+              {s.label.replace(" Lead", "").replace(" Form", "")}
+            </button>
           ))}
-        </select>
+        </div>
         {(source === "other" || source === "website") && (
           <>
             <label style={modalLabel}>{source === "website" ? "Which page? (optional)" : "Describe the source"}</label>
@@ -12612,14 +12576,29 @@ function AddLeadModal({ onAdd, onClose, contacts }) {
             />
           </>
         )}
-        <div style={{ marginTop: 10 }}>
-          <CheckRow checked={insurance} onToggle={() => setInsurance((v) => !v)}>
-            <span style={{ fontWeight: 600 }}>Insurance job</span>
-            <span style={{ fontFamily: FONT_UTIL, fontSize: 12, color: COLORS.muted }}> · goes to the Insurance bucket, not New</span>
-          </CheckRow>
-        </div>
+        <button type="button" onClick={() => setMore((v) => !v)} style={{ marginTop: 12, background: "none", border: "none", padding: 0, color: COLORS.accent, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
+          {more ? "Hide email and insurance" : "Email or insurance job"}
+        </button>
+        {more && (
+          <>
+            <label style={modalLabel}>Email (optional)</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@example.com"
+              style={modalInput}
+            />
+            <div style={{ marginTop: 10 }}>
+              <CheckRow checked={insurance} onToggle={() => setInsurance((v) => !v)}>
+                <span style={{ fontWeight: 600 }}>Insurance job</span>
+                <span style={{ fontFamily: FONT_UTIL, fontSize: 12, color: COLORS.muted }}> · goes to Insurance, not New</span>
+              </CheckRow>
+            </div>
+          </>
+        )}
         <div style={{ fontFamily: FONT_UTIL, fontSize: 12.5, color: COLORS.muted, marginTop: 8, marginBottom: 18 }}>
-          Timestamped now — you can edit the received time after adding.
+          Name, phone, and where they came from are enough to save it.
         </div>
         <button
           onClick={submit}

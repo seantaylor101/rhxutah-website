@@ -1,0 +1,270 @@
+.lh-shell {
+  min-height: 100vh;
+  display: flex;
+  background: #f7f7f5;
+  color: #242926;
+  font-family: "Open Sans", sans-serif;
+}
+
+.lh-rail {
+  display: none;
+}
+
+.lh-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.lh-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px 14px;
+  background: #1e1010;
+  color: #fff;
+}
+
+.lh-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.lh-brand {
+  font-family: Raleway, sans-serif;
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.1;
+}
+
+.lh-page {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.68);
+  margin-top: 1px;
+}
+
+.lh-top-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lh-new {
+  background: #ec4139;
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 8px 12px;
+  font-weight: 700;
+  font-size: 13.5px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lh-new:focus-visible,
+.lh-tab:focus-visible,
+.lh-rail button:focus-visible,
+.lh-more-item:focus-visible {
+  outline: 2px solid #47936b;
+  outline-offset: 2px;
+}
+
+.lh-content {
+  flex: 1;
+  padding-bottom: calc(72px + env(safe-area-inset-bottom));
+}
+
+.lh-tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: #fff;
+  border-top: 1px solid #e1e5dd;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.lh-tab {
+  background: none;
+  border: none;
+  padding: 8px 2px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #6e7a6f;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lh-tab svg {
+  display: block;
+  margin: 0 auto 3px;
+}
+
+.lh-tab.on {
+  color: #1e1010;
+}
+
+.lh-rail-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 14px;
+}
+
+.lh-rail-role {
+  margin-top: auto;
+  padding: 12px 10px 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.lh-rail-label {
+  margin: 14px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.lh-more {
+  padding: 12px 16px 24px;
+  max-width: 640px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.lh-more-intro {
+  font-size: 13.5px;
+  color: #6e7a6f;
+  margin: 4px 2px 8px;
+}
+
+.lh-more-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #e1e5dd;
+  border-radius: 12px;
+  padding: 13px 14px;
+  margin-top: 8px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lh-more-item strong {
+  font-size: 15px;
+  color: #242926;
+}
+
+.lh-more-item span {
+  font-size: 12.5px;
+  color: #6e7a6f;
+  margin-top: 2px;
+}
+
+.lh-stats {
+  display: flex !important;
+  overflow-x: auto;
+  gap: 10px;
+  padding: 12px 16px 4px;
+}
+
+.lh-stats > * {
+  min-width: 148px;
+  flex: 1 0 148px;
+}
+
+.lh-stages {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+}
+
+@media (min-width: 900px) {
+  .lh-top .lh-mark {
+    display: none;
+  }
+
+  .lh-stats {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    overflow: visible;
+  }
+
+  .lh-stats > * {
+    min-width: 0;
+    flex: none;
+  }
+
+  .lh-stages {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .lh-rail {
+    display: flex;
+    flex-direction: column;
+    width: 228px;
+    flex-shrink: 0;
+    background: #1e1010;
+    color: #fff;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    padding: 16px 10px 12px;
+    overflow: auto;
+  }
+
+  .lh-rail button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.82);
+    border: none;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .lh-rail button.on,
+  .lh-rail button:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+  }
+
+  .lh-tabbar {
+    display: none;
+  }
+
+  .lh-content {
+    padding-bottom: 24px;
+  }
+
+  .lh-top {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+}

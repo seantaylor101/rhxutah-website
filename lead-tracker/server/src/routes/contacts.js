@@ -4,9 +4,10 @@ import { requireAuth } from "../middleware/requireAuth.js";
 
 const router = Router();
 
-// owner-only end to end — this list exists so the owner isn't retyping a
-// repeat customer's info, and it's nobody else's business to see
-router.get("/", requireAuth("owner"), (req, res) => {
+// the owner and office staff use this so a repeat customer isn't retyped.
+// Deleting a contact stays owner-only.
+router.get("/", requireAuth("viewer"), (req, res) => {
+  if (req.role !== "owner" && req.role !== "office") return res.status(403).json({ error: "Editor access required" });
   const rows = db.prepare(`SELECT * FROM contacts ORDER BY name COLLATE NOCASE ASC`).all();
   res.json(rows);
 });
