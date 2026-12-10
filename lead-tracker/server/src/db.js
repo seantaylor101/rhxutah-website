@@ -248,6 +248,13 @@ db.exec(`
     createdAt TEXT NOT NULL
   );
 `);
+// contact info so dispatch (the owner, or a bot) can text a crew or sub.
+// Additive and idempotent: only adds a column the table doesn't have yet.
+{
+  const crewColumns = new Set(db.prepare(`PRAGMA table_info(crews)`).all().map((c) => c.name));
+  if (!crewColumns.has("phone")) db.exec(`ALTER TABLE crews ADD COLUMN phone TEXT NOT NULL DEFAULT ''`);
+  if (!crewColumns.has("email")) db.exec(`ALTER TABLE crews ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
+}
 if (db.prepare(`SELECT COUNT(*) AS n FROM crews`).get().n === 0) {
   db.prepare(
     `INSERT INTO crews (id, name, kind, workDays, trades, offDays, sortOrder, createdAt) VALUES ('crew-inhouse', 'My Crew', 'inhouse', '[1,2,3,4,5]', '[]', '[]', 0, ?)`

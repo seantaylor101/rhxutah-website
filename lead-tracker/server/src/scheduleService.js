@@ -3,6 +3,7 @@ import { db } from "./db.js";
 import { localDateKey } from "./businessTime.js";
 import { parseJobDetails } from "./jobDetails.js";
 import { logMove } from "./activityLog.js";
+import { cleanPhone, cleanEmail } from "./contactInfo.js";
 import {
   buildSchedule,
   crewForType,
@@ -44,6 +45,8 @@ export function rowToCrew(row) {
     trades: [...new Set(parseJsonArray(row.trades).flatMap((t) => LEGACY_TRADE_KEYS[t] || [t]))].filter((t) => typeof t === "string"),
     offDays: parseJsonArray(row.offDays).filter(isDateKey),
     sortOrder: row.sortOrder,
+    phone: row.phone || "",
+    email: row.email || "",
   };
 }
 
@@ -79,14 +82,24 @@ export function cleanCrewInput(body, existing = null) {
     const trades = Array.isArray(body.trades) ? [...new Set(body.trades)].filter((t) => TRADE_KEYS.has(t)) : [];
     out.trades = JSON.stringify(trades);
   }
+  if ("phone" in body) {
+    const r = cleanPhone(body.phone);
+    if (!r.ok) return r;
+    out.phone = r.value;
+  }
+  if ("email" in body) {
+    const r = cleanEmail(body.email);
+    if (!r.ok) return r;
+    out.email = r.value;
+  }
   return { ok: true, value: out };
 }
 
 export function createCrew(value) {
   const max = db.prepare(`SELECT MAX(sortOrder) AS m FROM crews`).get().m ?? 0;
-  const row = { id: randomUUID(), offDays: "[]", sortOrder: max + 1, createdAt: new Date().toISOString(), ...value };
+  const row = { id: randomUUID(), offDays: "[]", phone: "", email: "", sortOrder: max + 1, createdAt: new Date().toISOString(), ...value };
   db.prepare(
-    `INSERT INTO crews (id, name, kind, workDays, trades, offDays, sortOrder, createdAt) VALUES (@id, @name, @kind, @workDays, @trades, @offDays, @sortOrder, @createdAt)`
+    `INSERT INTO crews (id, name, kind, workDays, trades, offDays, phone, email, sortOrder, createdAt) VALUES (@id, @name, @kind, @workDays, @trades, @offDays, @phone, @email, @sortOrder, @createdAt)`
   ).run(row);
   return row.id;
 }

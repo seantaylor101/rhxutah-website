@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { cleanPhone, cleanEmail } from "./contactInfo.js";
 
 export const PAYEE_ROLES = new Set(["sub", "pm"]);
 export const PAYMENT_METHODS = ["Cash", "Check", "Zelle", "Venmo", "PayPal", "Bank transfer", "Card", "Other"];
@@ -23,7 +24,7 @@ function positiveAmount(value) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-export function validatePayeeInput({ name, role, agreedAmount, instructions }) {
+export function validatePayeeInput({ name, role, agreedAmount, instructions, phone, email }) {
   const cleanName = String(name || "").trim();
   if (!cleanName) return { ok: false, error: "Name is required" };
   if (!PAYEE_ROLES.has(role)) return { ok: false, error: "role must be 'sub' or 'pm'" };
@@ -32,7 +33,20 @@ export function validatePayeeInput({ name, role, agreedAmount, instructions }) {
   // what this person specifically needs to know — shown on their own
   // share-PDF instead of the whole job's instructions
   const cleanInstructions = String(instructions || "").trim().slice(0, 4000);
-  return { ok: true, value: { name: cleanName, role, agreedAmount: amount, instructions: cleanInstructions } };
+  const value = { name: cleanName, role, agreedAmount: amount, instructions: cleanInstructions };
+  // optional contact info so the person can be texted; only touched when sent,
+  // so editing an amount never wipes a number that's already on file
+  if (phone !== undefined) {
+    const p = cleanPhone(phone);
+    if (!p.ok) return p;
+    value.phone = p.value;
+  }
+  if (email !== undefined) {
+    const e = cleanEmail(email);
+    if (!e.ok) return e;
+    value.email = e.value;
+  }
+  return { ok: true, value };
 }
 
 export function addPayee(payees, input) {
