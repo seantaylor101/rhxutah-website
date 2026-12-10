@@ -1,8 +1,10 @@
 // Crew scheduling: who's next in line, and when they start.
 //
-// Every won job sits in exactly one crew's line. Each crew is its own lane
-// with its own work days and days off, so a sub crew's schedule can never
-// push the in-house crew around (and vice versa).
+// Every won job's visit sits in one crew's lane, unless that visit is split
+// by trade (`parts`): each part then occupies only its own crew's lane, on
+// the visit's dates. A visit with no parts is unchanged. Each crew is its
+// own lane with its own work days and days off, so a sub's schedule can
+// never push an in-house crew around (and vice versa).
 //
 // Inside a lane:
 //   1. jobs already in progress keep the days they're on (an overrun just
@@ -402,6 +404,28 @@ function byLineOrder(a, b) {
   return ra - rb;
 }
 
+// A visit with no parts is one hold on its own crew. A visit split by trade
+// is one hold per crew that has a part (two trades handed to the same sub
+// share that sub's lane, so they don't read as overlapping each other).
+export function holdsOf(piece) {
+  const parts = Array.isArray(piece?.parts) ? piece.parts.filter((p) => p && p.crewId) : [];
+  if (!parts.length) return [{ crewId: piece?.crewId, types: piece?.types || [], partId: null }];
+  const grouped = [];
+  for (const part of parts) {
+    let g = grouped.find((x) => x.crewId === part.crewId);
+    if (!g) {
+      g = { crewId: part.crewId, types: [], partId: part.id || `${piece.id}:${part.crewId}` };
+      grouped.push(g);
+    }
+    for (const t of part.types || []) if (!g.types.includes(t)) g.types.push(t);
+  }
+  return grouped;
+}
+
+export function isSplitPiece(piece) {
+  return holdsOf(piece).some((h) => h.partId);
+}
+
 // how many work days a piece takes: a person's number for the piece, else
 // (for a job that's all one piece) the job's own number / pace estimate,
 // else the flat defaults for each kind of work in the piece added up
@@ -432,7 +456,10 @@ export function buildSchedule({ crews, pieces, leads, today, earliest = today, p
   pieces = pieces.map((p) => ({ ...p, startDate: toDateKey(p.startDate) }));
   const live = pieces.filter((p) => {
     const lead = leadById[p.leadId];
-    return lead && SCHEDULE_STAGES.has(lead.stage) && !p.doneAt && crewById[p.crewId];
+    if (!lead || !SCHEDULE_STAGES.has(lead.stage) || p.doneAt) return false;
+    // an unsplit visit still needs its own crew; a split visit stays on the
+    // schedule when any of its trades has a crew
+    return holdsOf(p).some((h) => crewById[h.crewId]);
   });
   const siblingsOf = {};
   for (const p of live) (siblingsOf[p.leadId] ||= []).push(p);
@@ -472,8 +499,87 @@ export function buildSchedule({ crews, pieces, leads, today, earliest = today, p
     };
   };
 
+  // Same dates as the visit, but each trade occupies only its own crew.
+  // The summary slot (slots[piece.id]) keeps one start/end for the visit;
+  // it is not a lane bar. Lane bars are the part slots.
+  const placeSplit = (piece, from, n, extra) => {
+    const holds = holdsOf(piece).filter((h) => crewById[h.crewId] && isWork[h.crewId]);
+    if (!holds.length) return;
+    const ranges = [];
+    for (const hold of holds) {
+      let wd = takeWorkdays(isWork[hold.crewId], from, n);
+      let overrun = false;
+      if (piece.startedAt && wd.length && wd[wd.length - 1] < today) {
+        overrun = true;
+        wd = [...wd.filter((d) => d < today), nextWorkday(isWork[hold.crewId], today)];
+      }
+      let conflictWith = null;
+      const occ = occupied[hold.crewId];
+      for (const d of wd) {
+        if (d < today) continue;
+        const other = occ.get(d);
+        if (other && other !== piece.id) conflictWith ||= other;
+        else occ.set(d, piece.id);
+      }
+      ranges.push({ hold, wd, conflictWith, overrun });
+    }
+    const starts = ranges.map((r) => r.wd[0]).filter(Boolean).sort();
+    const ends = ranges.map((r) => r.wd[r.wd.length - 1]).filter(Boolean).sort();
+    const firstConflict = ranges.find((r) => r.conflictWith);
+    const summary = {
+      pieceId: piece.id,
+      leadId: piece.leadId,
+      crewId: firstConflict ? firstConflict.hold.crewId : ranges[0].hold.crewId,
+      types: piece.types,
+      label: workLabel(piece.types),
+      start: starts[0],
+      end: ends[ends.length - 1],
+      days: n,
+      workdays: ranges[0].wd,
+      locked: !!piece.locked,
+      started: !!piece.startedAt,
+      conflictWith: firstConflict ? firstConflict.conflictWith : null,
+      preds: predecessorsOf(piece, siblingsOf[piece.leadId] || []).map((s) => s.id),
+      summaryOnly: true,
+      ...extra,
+      overrun: ranges.some((r) => r.overrun),
+    };
+    slots[piece.id] = summary;
+    for (const { hold, wd, conflictWith, overrun } of ranges) {
+      const types = hold.types.length ? hold.types : piece.types;
+      slots[hold.partId] = {
+        ...summary,
+        partId: hold.partId,
+        crewId: hold.crewId,
+        types,
+        label: workLabel(types),
+        start: wd[0],
+        end: wd[wd.length - 1],
+        days: wd.length,
+        workdays: wd,
+        conflictWith,
+        summaryOnly: false,
+        overrun,
+      };
+    }
+  };
+
+  const splitFree = (piece, from, n) => {
+    const holds = holdsOf(piece).filter((h) => isWork[h.crewId]);
+    if (!holds.length) return true;
+    return holds.every((h) => {
+      const candidate = takeWorkdays(isWork[h.crewId], from, n);
+      return candidate.length === n && candidate.every((d) => !occupied[h.crewId].has(d));
+    });
+  };
+
   // 1. on site now
   for (const p of live.filter((p) => p.startedAt)) {
+    if (isSplitPiece(p)) {
+      const start = p.startDate && p.startDate <= today ? p.startDate : today;
+      placeSplit(p, start, days(p), {});
+      continue;
+    }
     const work = isWork[p.crewId];
     const start = p.startDate && p.startDate <= today ? p.startDate : today;
     let wd = takeWorkdays(work, start, days(p));
@@ -488,6 +594,10 @@ export function buildSchedule({ crews, pieces, leads, today, earliest = today, p
     .sort((a, b) => a.startDate.localeCompare(b.startDate));
   for (const p of locked) {
     const late = p.startDate < today;
+    if (isSplitPiece(p)) {
+      placeSplit(p, late ? today : p.startDate, days(p), { late });
+      continue;
+    }
     place(p, takeWorkdays(isWork[p.crewId], late ? today : p.startDate, days(p)), { late });
   }
 
@@ -498,14 +608,19 @@ export function buildSchedule({ crews, pieces, leads, today, earliest = today, p
     let i = waiting.findIndex((p) => predecessorsOf(p, siblingsOf[p.leadId] || []).every((q) => slots[q.id]));
     if (i === -1) i = 0;
     const p = waiting.splice(i, 1)[0];
-    const work = isWork[p.crewId];
-    const occ = occupied[p.crewId];
     let from = earliest;
     for (const q of predecessorsOf(p, siblingsOf[p.leadId] || [])) {
       if (slots[q.id]) from = from > addDays(slots[q.id].end, 1) ? from : addDays(slots[q.id].end, 1);
     }
-    from = nextWorkday(work, from);
     const n = days(p);
+    if (isSplitPiece(p)) {
+      for (let guard = 0; guard < 1000 && !splitFree(p, from, n); guard++) from = addDays(from, 1);
+      placeSplit(p, from, n, {});
+      continue;
+    }
+    const work = isWork[p.crewId];
+    const occ = occupied[p.crewId];
+    from = nextWorkday(work, from);
     let wd = null;
     for (let guard = 0; guard < 1000; guard++) {
       const candidate = takeWorkdays(work, from, n);
@@ -533,10 +648,14 @@ export function buildSchedule({ crews, pieces, leads, today, earliest = today, p
     const openDays = window.filter((d) => d >= earliest && !occ.has(d));
     const booked = [...occ.keys()].filter((d) => d >= today).sort();
     const order = Object.values(slots)
-      .filter((s) => s.crewId === crew.id)
+      .filter((s) => s.crewId === crew.id && !s.summaryOnly)
       .sort((a, b) => a.start.localeCompare(b.start) || byLineOrder(pieceOf(pieces, a.pieceId), pieceOf(pieces, b.pieceId)))
       .map((s) => s.pieceId);
-    order.forEach((id, i) => (slots[id].position = i + 1));
+    order.forEach((pieceId, i) => {
+      for (const s of Object.values(slots)) {
+        if (!s.summaryOnly && s.pieceId === pieceId && s.crewId === crew.id) s.position = i + 1;
+      }
+    });
     lanes[crew.id] = {
       crewId: crew.id,
       order,

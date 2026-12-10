@@ -140,23 +140,54 @@ function repairFirstRunLocks() {
   })();
 }
 
-function rowToPiece(row) {
-  return { ...row, startDate: toDateKey(row.startDate), types: parseJsonArray(row.types).filter((t) => typeof t === "string"), locked: !!row.locked, crewLocked: !!row.crewLocked };
+function partsMap() {
+  const map = {};
+  const rows = db.prepare(`SELECT * FROM piece_parts ORDER BY sortOrder, createdAt, id`).all();
+  for (const row of rows) {
+    (map[row.pieceId] ||= []).push({
+      id: row.id,
+      types: parseJsonArray(row.types).filter((t) => typeof t === "string"),
+      crewId: row.crewId,
+    });
+  }
+  return map;
+}
+
+function rowToPiece(row, parts) {
+  return {
+    ...row,
+    startDate: toDateKey(row.startDate),
+    types: parseJsonArray(row.types).filter((t) => typeof t === "string"),
+    locked: !!row.locked,
+    crewLocked: !!row.crewLocked,
+    parts: parts[row.id] || [],
+  };
 }
 
 export function piecesOf(leadId) {
-  return db.prepare(`SELECT * FROM job_pieces WHERE leadId = ?`).all(leadId).map(rowToPiece);
+  const parts = partsMap();
+  return db.prepare(`SELECT * FROM job_pieces WHERE leadId = ?`).all(leadId).map((row) => rowToPiece(row, parts));
 }
 
 function piecesFor(leads) {
   const ids = new Set(leads.map((l) => l.id));
-  return db.prepare(`SELECT * FROM job_pieces`).all().map(rowToPiece).filter((p) => ids.has(p.leadId));
+  const parts = partsMap();
+  return db
+    .prepare(`SELECT * FROM job_pieces`)
+    .all()
+    .map((row) => rowToPiece(row, parts))
+    .filter((p) => ids.has(p.leadId));
 }
 
 // a job that's (re)won starts fresh: its old pieces described a plan that
 // no longer applies
 export function resetPieces(leadId) {
-  db.prepare(`DELETE FROM job_pieces WHERE leadId = ?`).run(leadId);
+  const ids = db.prepare(`SELECT id FROM job_pieces WHERE leadId = ?`).all(leadId).map((r) => r.id);
+  const delParts = db.prepare(`DELETE FROM piece_parts WHERE pieceId = ?`);
+  db.transaction(() => {
+    for (const id of ids) delParts.run(id);
+    db.prepare(`DELETE FROM job_pieces WHERE leadId = ?`).run(leadId);
+  })();
 }
 
 function pace() {
@@ -173,7 +204,8 @@ function earliestStart(today) {
   return addDays(today, 1);
 }
 
-const isPinned = (p) => p.locked || p.crewLocked || p.startedAt || p.doneAt || p.days != null;
+// a split visit is pinned too: regrouping it would drop the trade assignments
+const isPinned = (p) => p.locked || p.crewLocked || p.startedAt || p.doneAt || p.days != null || (p.parts && p.parts.length > 0);
 const pieceKey = (p) => `${p.crewId}:${p.types.join("+")}`;
 const firstPhase = (p) => phaseRange(p.types)?.min ?? 99;
 
@@ -193,8 +225,11 @@ function syncPieces({ crews, leads, pieces, lanes, today }) {
   const crewIds = new Set(crews.map((c) => c.id));
   const now = new Date().toISOString();
 
-  // a crew was removed: its pinned pieces go to whoever does that work now
+  // a crew was removed: untouched visits go to whoever does that work now.
+  // a date a person set, a crew a person picked, work already underway, or a
+  // visit split by trade keeps its crew.
   for (const p of pieces.filter((p) => !crewIds.has(p.crewId))) {
+    if (p.locked || p.crewLocked || p.startedAt || p.doneAt || (p.parts && p.parts.length > 0)) continue;
     db.prepare(`UPDATE job_pieces SET crewId = ?, crewLocked = 0 WHERE id = ?`).run(crewForType(p.types[0], crews, lanes), p.id);
     changed = true;
   }
@@ -204,7 +239,7 @@ function syncPieces({ crews, leads, pieces, lanes, today }) {
     const mine = pieces.filter((p) => p.leadId === lead.id);
     const pinned = mine.filter(isPinned);
     const auto = mine.filter((p) => !isPinned(p));
-    const covered = new Set(pinned.flatMap((p) => p.types));
+    const covered = new Set(pinned.flatMap((p) => [...p.types, ...(p.parts || []).flatMap((part) => part.types || [])]));
     const remaining = workTypesOf(lead).filter((t) => !covered.has(t));
     const preferFor = (t) => auto.find((p) => p.types.includes(t))?.crewId || null;
     const desired = remaining.length ? planPieces(remaining, (t) => crewForType(t, crews, lanes, preferFor(t))) : [];
@@ -214,7 +249,11 @@ function syncPieces({ crews, leads, pieces, lanes, today }) {
       const fresh = mine.length === 0;
       const base = auto.length ? Math.min(...auto.map((p) => p.queuePos ?? Infinity)) : lead.queuePos ?? nextQueuePos();
       db.transaction(() => {
-        for (const p of auto) db.prepare(`DELETE FROM job_pieces WHERE id = ?`).run(p.id);
+        const delParts = db.prepare(`DELETE FROM piece_parts WHERE pieceId = ?`);
+        for (const p of auto) {
+          delParts.run(p.id);
+          db.prepare(`DELETE FROM job_pieces WHERE id = ?`).run(p.id);
+        }
         const ordered = [...desired].sort((a, b) => firstPhase(a) - firstPhase(b));
         ordered.forEach((g, i) => {
           // a date a person set on the job before it had pieces belongs to
@@ -306,6 +345,59 @@ export function safeReschedule() {
   }
 }
 
+// The schedule as it is stored right now. Pieces that already have a start
+// date stay on that date for this read; nothing is written. Used by visit
+// edits so saving one visit cannot move another job.
+export function presentSchedule(now = new Date()) {
+  const crews = listCrews();
+  const today = localDateKey(now);
+  const earliest = earliestStart(today);
+  const leads = scheduleLeads();
+  const pieces = piecesFor(leads);
+  const frozen = pieces.map((piece) => (isDateKey(piece.startDate) && !piece.startedAt ? { ...piece, locked: true } : piece));
+  const result = buildSchedule({ crews, pieces: frozen, leads, today, earliest, pace: pace() });
+  const realLocked = Object.fromEntries(pieces.map((piece) => [piece.id, !!piece.locked]));
+  for (const slot of Object.values(result.slots)) {
+    if (slot.pieceId in realLocked) slot.locked = realLocked[slot.pieceId];
+  }
+  return { crewList: crews, lanes: result.crews, slots: result.slots, leads, pieces, today, earliest };
+}
+
+// parts: [{ id?, types?: string[], trade?: string, crewId }]
+// An empty list clears the split and the visit goes back to its one crew.
+export function cleanPieceParts(body, crews) {
+  if (!Array.isArray(body)) return { ok: false, error: "parts must be a list of trade assignments" };
+  const crewIds = new Set(crews.map((c) => c.id));
+  const seen = new Set();
+  const value = [];
+  for (const raw of body) {
+    if (!raw || typeof raw !== "object") return { ok: false, error: "Each trade assignment needs a crew" };
+    const types = Array.isArray(raw.types) ? raw.types : raw.trade ? [raw.trade] : [];
+    const cleanTypes = [...new Set(types.filter((t) => TRADE_KEYS.has(t)))];
+    if (!cleanTypes.length) return { ok: false, error: "Each assignment needs a known trade" };
+    if (!crewIds.has(raw.crewId)) return { ok: false, error: "Unknown crew" };
+    for (const t of cleanTypes) {
+      if (seen.has(t)) return { ok: false, error: "A trade can only be assigned once on a visit" };
+      seen.add(t);
+    }
+    value.push({ id: typeof raw.id === "string" && raw.id ? raw.id : null, types: cleanTypes, crewId: raw.crewId });
+  }
+  return { ok: true, value };
+}
+
+export function replacePieceParts(pieceId, parts) {
+  const now = new Date().toISOString();
+  const existing = new Set(db.prepare(`SELECT id FROM piece_parts WHERE pieceId = ?`).all(pieceId).map((r) => r.id));
+  db.prepare(`DELETE FROM piece_parts WHERE pieceId = ?`).run(pieceId);
+  const insert = db.prepare(
+    `INSERT INTO piece_parts (id, pieceId, types, crewId, sortOrder, createdAt) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  parts.forEach((part, i) => {
+    const id = part.id && existing.has(part.id) ? part.id : randomUUID();
+    insert.run(id, pieceId, JSON.stringify(part.types), part.crewId, i, now);
+  });
+}
+
 // ── things a person does to a job ─────────────────────────────────────
 
 // "the customer's been told": every visit not yet underway keeps the date
@@ -351,7 +443,7 @@ export function startFirstPiece(leadId, date) {
 
 export function getPiece(id) {
   const row = db.prepare(`SELECT * FROM job_pieces WHERE id = ?`).get(id);
-  return row ? rowToPiece(row) : null;
+  return row ? rowToPiece(row, partsMap()) : null;
 }
 
 // this crew got going today. The job moves to In Progress if it wasn't yet.
@@ -403,6 +495,13 @@ export function pieceSummaries(leadId) {
       locked: p.locked,
       started: !!p.startedAt,
       done: !!p.doneAt,
+      parts: (p.parts || []).map((part) => ({
+        id: part.id,
+        types: part.types,
+        label: workLabel(part.types),
+        crewId: part.crewId,
+        crewName: names[part.crewId] || "",
+      })),
     }));
 }
 
@@ -433,7 +532,12 @@ export function buildNeeds({ crewList, leads, pieces, slots, lanes, today, role 
 
     for (const p of mine) {
       const slot = slots[p.id];
-      const who = crewName[slot.crewId] || "The crew";
+      const partNames = (p.parts || []).map((part) => crewName[part.crewId]).filter(Boolean);
+      const who = slot.conflictWith
+        ? crewName[slot.crewId] || "The crew"
+        : partNames.length
+          ? partNames.join(" and ")
+          : crewName[slot.crewId] || "The crew";
       if (slot.conflictWith) {
         const other = pieces.find((x) => x.id === slot.conflictWith);
         const otherLead = other && leads.find((l) => l.id === other.leadId);

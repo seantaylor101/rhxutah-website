@@ -232,6 +232,21 @@ db.exec(`CREATE INDEX IF NOT EXISTS idx_job_pieces_leadId ON job_pieces (leadId)
 db.exec(`UPDATE leads SET startDate = substr(startDate, 1, 10) WHERE length(startDate) > 10`);
 db.exec(`UPDATE job_pieces SET startDate = substr(startDate, 1, 10) WHERE length(startDate) > 10`);
 
+// Optional trade splits on a visit. Empty for every existing visit, which
+// keeps that visit on its single crew. A row is one trade (or a few trades)
+// on one crew or sub. Adding the table never rewrites job_pieces.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS piece_parts (
+    id TEXT PRIMARY KEY,
+    pieceId TEXT NOT NULL,
+    types TEXT NOT NULL DEFAULT '[]',
+    crewId TEXT,
+    sortOrder INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL
+  );
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_piece_parts_pieceId ON piece_parts (pieceId)`);
+
 // one row per crew. kind: 'inhouse' | 'sub'. workDays: JSON [0-6] (0 = Sun).
 // trades: JSON job-type keys it takes (shared/schedule.js JOB_TYPES; empty
 // on an in-house crew = takes anything). offDays: JSON ["YYYY-MM-DD"] for

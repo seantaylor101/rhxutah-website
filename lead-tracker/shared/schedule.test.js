@@ -251,3 +251,78 @@ test("older timestamp-style start dates don't break the schedule", () => {
   assert.equal(slots.p1.start, "2026-12-07");
   assert.equal(slots.p2.start, "2026-12-15");
 });
+
+// Dec 28 2026 is a Monday. Kauer's one visit is roof + siding, split onto
+// two subs, while Schuelke's gutters stay on the in-house crew those same days.
+test("a visit split by trade occupies each sub's lane and does not conflict with another crew", () => {
+  const dave = { id: "dave", name: "Dave & Taylor", kind: "inhouse", workDays: [1, 2, 3, 4, 5], offDays: [], trades: ["gutters"] };
+  const erick = { id: "erick", name: "Erick Funn", kind: "sub", workDays: [1, 2, 3, 4, 5], offDays: [], trades: ["roof"] };
+  const fredy = { id: "fredy", name: "Fredy", kind: "sub", workDays: [1, 2, 3, 4, 5], offDays: [], trades: ["sidingFull", "soffitFascia"] };
+  const leads = [
+    { id: "kauer", stage: "scheduled", job: "Roof siding soffit" },
+    { id: "schuelke", stage: "scheduled", job: "Gutters" },
+    { id: "other-roof", stage: "scheduled", job: "Roof" },
+  ];
+  const pieces = [
+    { id: "erick-other", leadId: "other-roof", types: ["roof"], crewId: "erick", queuePos: 3, locked: 1, startDate: "2026-12-28", days: 1 },
+    { id: "schuelke-gutters", leadId: "schuelke", types: ["gutters"], crewId: "dave", queuePos: 2, locked: 1, startDate: "2026-12-28", days: 1 },
+    {
+      id: "kauer-work",
+      leadId: "kauer",
+      types: ["roof", "sidingFull", "soffitFascia"],
+      crewId: "dave",
+      queuePos: 1,
+      locked: 1,
+      startDate: "2026-12-28",
+      days: 2,
+      parts: [
+        { id: "part-roof", crewId: "erick", types: ["roof"] },
+        { id: "part-side", crewId: "fredy", types: ["sidingFull", "soffitFascia"] },
+      ],
+    },
+  ];
+  const { slots, crews } = build({ crews: [dave, erick, fredy], leads, pieces, today: "2026-12-10" });
+
+  assert.equal(slots["part-roof"].crewId, "erick");
+  assert.equal(slots["part-roof"].start, "2026-12-28");
+  assert.equal(slots["part-side"].crewId, "fredy");
+  assert.equal(slots["part-side"].start, "2026-12-28");
+  assert.equal(slots["part-side"].label, "Siding + Soffit & fascia");
+  // same days as Schuelke, different lane: not a conflict
+  assert.equal(slots["schuelke-gutters"].conflictWith, null);
+  assert.equal(slots["part-side"].conflictWith, null);
+  assert.deepEqual(crews.dave.order, ["schuelke-gutters"]);
+  assert.ok(!crews.dave.order.includes("kauer-work"));
+  // Erick's own lane still reports a real overlap with his other roof job.
+  // Conflict is recorded on the visit placed second (same as any other lane).
+  assert.equal(slots["part-roof"].conflictWith, "erick-other");
+  assert.equal(slots["erick-other"].conflictWith, null);
+  assert.deepEqual(crews.erick.order, ["kauer-work", "erick-other"]);
+  assert.deepEqual(crews.fredy.order, ["kauer-work"]);
+});
+
+test("two trades on the same sub share that lane without conflicting with each other", () => {
+  const fredy = { id: "fredy", name: "Fredy", kind: "sub", workDays: [1, 2, 3, 4, 5], offDays: [], trades: [] };
+  const lead = { id: "L", stage: "scheduled", job: "Siding and soffit" };
+  const pieces = [
+    {
+      id: "visit",
+      leadId: "L",
+      types: ["sidingFull", "soffitFascia"],
+      crewId: "fredy",
+      queuePos: 1,
+      locked: 1,
+      startDate: "2026-12-28",
+      days: 2,
+      parts: [
+        { id: "a", crewId: "fredy", types: ["sidingFull"] },
+        { id: "b", crewId: "fredy", types: ["soffitFascia"] },
+      ],
+    },
+  ];
+  const { slots, crews } = build({ crews: [fredy], leads: [lead], pieces, today: "2026-12-10" });
+  assert.equal(slots.a.conflictWith, null);
+  assert.equal(slots.b, undefined);
+  assert.equal(slots.a.label, "Siding + Soffit & fascia");
+  assert.deepEqual(crews.fredy.order, ["visit"]);
+});
