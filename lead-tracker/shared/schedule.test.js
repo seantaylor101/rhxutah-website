@@ -236,3 +236,18 @@ test("finished pieces drop out; the rest of the job keeps its place", () => {
   assert.equal(slots.b.start, MON);
   assert.equal(crews.fredy.order.length, 0);
 });
+
+test("older timestamp-style start dates don't break the schedule", () => {
+  const crews = [{ id: "c", name: "My Crew", kind: "inhouse", workDays: [1, 2, 3, 4, 5], offDays: [], trades: [] }];
+  const pieces = [
+    { id: "p1", leadId: "A", types: ["gutters"], crewId: "c", queuePos: 1, startedAt: "x", startDate: "2026-12-07T00:00:00.000Z" },
+    { id: "p2", leadId: "B", types: ["gutters"], crewId: "c", queuePos: 2, locked: 1, startDate: "2026-12-15T07:00:00.000Z" },
+  ];
+  const leads = [
+    { id: "A", stage: "progress", job: "Gutters" },
+    { id: "B", stage: "scheduled", job: "Gutters" },
+  ];
+  const { slots } = build({ crews, pieces, leads, today: "2026-12-09", earliest: "2026-12-10" });
+  assert.equal(slots.p1.start, "2026-12-07");
+  assert.equal(slots.p2.start, "2026-12-15");
+});

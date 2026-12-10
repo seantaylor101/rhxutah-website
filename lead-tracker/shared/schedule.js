@@ -182,6 +182,14 @@ export function estimateJobDays(lead, pace = {}) {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// start dates were saved as full timestamps ("2026-12-01T00:00:00.000Z") by
+// older versions and as plain dates since; read both as the plain date
+export function toDateKey(v) {
+  if (typeof v !== "string") return null;
+  const key = v.slice(0, 10);
+  return isDateKey(key) ? key : null;
+}
+
 export function isDateKey(s) {
   return typeof s === "string" && DATE_RE.test(s) && !isNaN(new Date(`${s}T00:00:00Z`).getTime());
 }
@@ -421,6 +429,7 @@ export function pieceDays(piece, lead, siblingsCount, pace = {}) {
 export function buildSchedule({ crews, pieces, leads, today, earliest = today, pace = {}, horizon = 15 }) {
   const leadById = Object.fromEntries(leads.map((l) => [l.id, l]));
   const crewById = Object.fromEntries(crews.map((c) => [c.id, c]));
+  pieces = pieces.map((p) => ({ ...p, startDate: toDateKey(p.startDate) }));
   const live = pieces.filter((p) => {
     const lead = leadById[p.leadId];
     return lead && SCHEDULE_STAGES.has(lead.stage) && !p.doneAt && crewById[p.crewId];

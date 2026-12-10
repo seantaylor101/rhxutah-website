@@ -227,6 +227,10 @@ db.exec(`
   );
 `);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_job_pieces_leadId ON job_pieces (leadId)`);
+// older versions saved some start dates as full timestamps; the scheduler
+// and everything since use plain "YYYY-MM-DD"
+db.exec(`UPDATE leads SET startDate = substr(startDate, 1, 10) WHERE length(startDate) > 10`);
+db.exec(`UPDATE job_pieces SET startDate = substr(startDate, 1, 10) WHERE length(startDate) > 10`);
 
 // one row per crew. kind: 'inhouse' | 'sub'. workDays: JSON [0-6] (0 = Sun).
 // trades: JSON job-type keys it takes (shared/schedule.js JOB_TYPES; empty
