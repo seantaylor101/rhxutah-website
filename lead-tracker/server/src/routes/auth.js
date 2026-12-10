@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from "crypto";
 import { COOKIE_NAME, signSession } from "../auth.js";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { logAccess } from "../activityLog.js";
-import { findEmployeeByPasscode } from "../employees.js";
+import { findEmployeeByPasscode, normalizeAccess } from "../employees.js";
 
 const router = Router();
 const isProd = process.env.NODE_ENV === "production";
@@ -66,7 +66,10 @@ router.post("/login", (req, res) => {
     const employee = findEmployeeByPasscode(passcode);
     if (!employee) return res.status(401).json({ error: "Incorrect passcode" });
     res.cookie(COOKIE_NAME, signSession("employee", { eid: employee.id }), cookieOptions);
-    return res.json({ role: "employee", employee: { id: employee.id, name: employee.name } });
+    const access = normalizeAccess(employee.access);
+    const person = { id: employee.id, name: employee.name, access };
+    if (access === "office") return res.json({ role: "office", employee: person });
+    return res.json({ role: "employee", employee: person });
   }
 
   if (role === "viewer") logAccess("viewer");
@@ -81,8 +84,11 @@ router.post("/logout", (req, res) => {
 });
 
 router.get("/me", requireAuth("any"), (req, res) => {
-  if (req.role === "employee") {
-    return res.json({ role: "employee", employee: { id: req.employee.id, name: req.employee.name } });
+  if (req.role === "employee" || req.role === "office") {
+    return res.json({
+      role: req.role,
+      employee: { id: req.employee.id, name: req.employee.name, access: req.role === "office" ? "office" : "clock" },
+    });
   }
   // the client checks this once every time the app opens — the natural
   // point to log a project-manager "opened the app" event

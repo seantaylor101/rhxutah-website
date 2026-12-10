@@ -9,6 +9,7 @@ import {
   passcodeProblem,
   hashPasscode,
   publicEmployee,
+  normalizeAccess,
 } from "../employees.js";
 import {
   getPayrollSettings,
@@ -106,12 +107,18 @@ router.get("/employees", (req, res) => {
   const periodStart = periodStartFor();
   const pending = db.prepare(`SELECT employeeId, COUNT(*) AS c FROM time_entries WHERE status = 'pending' GROUP BY employeeId`).all();
   const pendingBy = new Map(pending.map((p) => [p.employeeId, p.c]));
+  const clockedIn = new Set(
+    db
+      .prepare(`SELECT employeeId FROM time_entries WHERE clockOut IS NULL AND status = 'approved'`)
+      .all()
+      .map((r) => r.employeeId)
+  );
   const employees = listEmployees().map((e) => {
     const week = hoursForPeriod(e.id, periodStart);
     return {
       ...e,
       weekHours: week.totalHours,
-      clockedIn: !!db.prepare(`SELECT 1 FROM time_entries WHERE employeeId = ? AND clockOut IS NULL AND status = 'approved'`).get(e.id),
+      clockedIn: clockedIn.has(e.id),
       pendingRequests: pendingBy.get(e.id) || 0,
     };
   });
@@ -126,7 +133,8 @@ router.post("/employees", (req, res) => {
   if (hourlyRate === null) return res.status(400).json({ error: "Enter an hourly rate" });
   const problem = passcodeProblem(passcode);
   if (problem) return res.status(400).json({ error: problem });
-  res.status(201).json(createEmployee({ name, passcode, hourlyRate }));
+  const access = normalizeAccess(req.body?.access);
+  res.status(201).json(createEmployee({ name, passcode, hourlyRate, access }));
 });
 
 router.patch("/employees/:id", (req, res) => {
@@ -142,14 +150,16 @@ router.patch("/employees/:id", (req, res) => {
     if (next.hourlyRate === null) return res.status(400).json({ error: "Enter an hourly rate" });
   }
   if (req.body?.active !== undefined) next.active = req.body.active ? 1 : 0;
+  if (req.body?.access !== undefined) next.access = normalizeAccess(req.body.access);
   if (req.body?.passcode) {
     const problem = passcodeProblem(req.body.passcode, { exceptEmployeeId: emp.id });
     if (problem) return res.status(400).json({ error: problem });
     next.passcodeHash = hashPasscode(req.body.passcode);
   }
-  db.prepare(`UPDATE employees SET name = ?, hourlyRate = ?, active = ?, passcodeHash = ? WHERE id = ?`).run(
+  db.prepare(`UPDATE employees SET name = ?, hourlyRate = ?, access = ?, active = ?, passcodeHash = ? WHERE id = ?`).run(
     next.name,
     next.hourlyRate,
+    normalizeAccess(next.access),
     next.active,
     next.passcodeHash,
     emp.id

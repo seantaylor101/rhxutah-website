@@ -5,8 +5,9 @@ as a self-hosted app with a real backend instead of client-side `window.storage`
 
 - **Server:** Node.js + Express + SQLite (`better-sqlite3`), one API for leads + auth
 - **Client:** React (Vite build), same board UI as the original component
-- **Auth:** two shared passcodes (editor / viewer), verified server-side, session kept in an
-  httpOnly cookie — no client can grant itself edit access the way the original demo did
+- **Auth:** two shared passcodes (owner / project manager), plus one passcode per person.
+  A crew login sees only the time clock. An office login can add and update leads and
+  look at the schedule, not payroll or schedule controls. Sessions stay in an httpOnly cookie.
 - **Data:** a single SQLite file on disk (`leads.db`) — back it up like any file, no external
   database service required
 
@@ -171,9 +172,9 @@ Tests for the geometry: `node --test shared/*.test.js server/src/measure/*.test.
 
 **Owner:** menu → **Employees & Payroll**.
 
-- **Add employee** — name, hourly rate, and his own passcode (6+ characters, stored only as a salted
-  hash). He signs in at the same app address with it and sees only his time clock — never leads, jobs,
-  rates, or pay. "Turn off login" cuts him off immediately; his history is kept.
+- **Add someone** — Home → More → Team, or Employees & Payroll. Name, passcode, and whether they
+  are crew (time clock only) or office (leads and the schedule). Hourly rate is optional here and
+  required once you're running payroll. "Turn off login" cuts them off immediately; history is kept.
 - **Pay week** — 7 days from the start day in Payroll settings (default Monday), midnight to midnight
   Utah time. Hours add up automatically from his punches.
 - **Piece rate** — enter line items for the week. Pay = hourly wages (overtime at 1.5x after 40 hrs);

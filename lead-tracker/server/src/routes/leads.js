@@ -30,6 +30,7 @@ import { validateMeasureData, parseMeasureData } from "../measureData.js";
 import { buildPayeePdf } from "../payeePdf.js";
 import { deleteMeasureDataForLead } from "./measure.js";
 import { safeReschedule, nextQueuePos, resetPieces, confirmLead, startFirstPiece, pinLeadStart, pieceSummaries } from "../scheduleService.js";
+import { phaseRange, toDateKey, workLabel } from "../../../shared/schedule.js";
 
 const router = Router();
 
@@ -120,7 +121,83 @@ function mediaFor(leadId) {
     }));
 }
 
-function rowToLead(row) {
+function parseTypes(raw) {
+  try {
+    const v = JSON.parse(raw || "[]");
+    return Array.isArray(v) ? v.filter((t) => typeof t === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// Same shape as scheduleService.pieceSummaries, built from rows already
+// loaded for the whole list so opening the board is not one query per lead.
+function summarizePieceRows(rows, crewNames) {
+  return rows
+    .map((p) => ({
+      id: p.id,
+      types: parseTypes(p.types),
+      crewId: p.crewId,
+      startDate: toDateKey(p.startDate),
+      endDate: toDateKey(p.endDate),
+      locked: !!p.locked,
+      started: !!p.startedAt,
+      done: !!p.doneAt,
+    }))
+    .sort((a, b) => (phaseRange(a.types)?.min ?? 99) - (phaseRange(b.types)?.min ?? 99) || String(a.startDate).localeCompare(String(b.startDate)))
+    .map((p) => ({
+      id: p.id,
+      types: p.types,
+      label: workLabel(p.types),
+      crewId: p.crewId,
+      crewName: crewNames[p.crewId] || "",
+      startDate: p.startDate,
+      endDate: p.endDate,
+      locked: p.locked,
+      started: p.started,
+      done: p.done,
+    }));
+}
+
+function rowsByLead(rows) {
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row.leadId)) map.set(row.leadId, []);
+    map.get(row.leadId).push(row);
+  }
+  return map;
+}
+
+// one pass over media, share links, and crew visits for a list response
+export function leadListCache(leadIds) {
+  const media = new Map();
+  const shares = new Map();
+  const pieces = new Map();
+  if (!leadIds.length) return { media, shares, pieces };
+  const crewNames = Object.fromEntries(db.prepare(`SELECT id, name FROM crews`).all().map((c) => [c.id, c.name]));
+  for (let i = 0; i < leadIds.length; i += 400) {
+    const slice = leadIds.slice(i, i + 400);
+    const q = slice.map(() => "?").join(",");
+    for (const row of db.prepare(`SELECT id, leadId, filename, kind, createdAt, measureData FROM lead_media WHERE leadId IN (${q}) ORDER BY createdAt ASC`).all(...slice)) {
+      if (!media.has(row.leadId)) media.set(row.leadId, []);
+      media.get(row.leadId).push({
+        id: row.id,
+        kind: row.kind,
+        createdAt: row.createdAt,
+        url: `/api/leads/media/${row.filename}`,
+        measureData: parseMeasureData(row.measureData),
+      });
+    }
+    for (const row of db.prepare(`SELECT leadId, token FROM lead_shares WHERE leadId IN (${q})`).all(...slice)) {
+      shares.set(row.leadId, row.token);
+    }
+    const grouped = rowsByLead(db.prepare(`SELECT * FROM job_pieces WHERE leadId IN (${q})`).all(...slice));
+    for (const id of slice) pieces.set(id, summarizePieceRows(grouped.get(id) || [], crewNames));
+  }
+  return { media, shares, pieces };
+}
+
+export function rowToLead(row, cache) {
   let scopeOfWork = [];
   if (row.scopeOfWork) {
     try {
@@ -137,18 +214,21 @@ function rowToLead(row) {
       followUps = [];
     }
   }
-  return { ...row, archived: !!row.archived, insurance: !!row.insurance, insuranceChecklist: parseInsuranceChecklist(row.insuranceChecklist), scopeOfWork, followUps, jobDetails: parseJobDetails(row.jobDetails), estimateBasics: parseEstimateBasics(row.estimateBasics), jobtread: parseJobtreadLink(row.jobtread), tradeAnswers: parseTradeAnswers(row.tradeAnswers), media: mediaFor(row.id), shareToken: shareTokenFor(row.id), payees: parsePayees(row.payees), reportTags: parseReportTags(row.reportTags), pieces: pieceSummaries(row.id) };
+  const media = cache ? cache.media.get(row.id) || [] : mediaFor(row.id);
+  const shareToken = cache ? (cache.shares.has(row.id) ? cache.shares.get(row.id) : null) : shareTokenFor(row.id);
+  const pieces = cache ? cache.pieces.get(row.id) || [] : pieceSummaries(row.id);
+  return { ...row, archived: !!row.archived, insurance: !!row.insurance, insuranceChecklist: parseInsuranceChecklist(row.insuranceChecklist), scopeOfWork, followUps, jobDetails: parseJobDetails(row.jobDetails), estimateBasics: parseEstimateBasics(row.estimateBasics), jobtread: parseJobtreadLink(row.jobtread), tradeAnswers: parseTradeAnswers(row.tradeAnswers), media, shareToken, payees: parsePayees(row.payees), reportTags: parseReportTags(row.reportTags), pieces };
 }
 
 // shared by the authenticated create route and the public website-intake route
-export function insertLead(db, { name, job, phone, email, source, sourceOther, insurance }) {
+export function insertLead(db, { name, job, phone, email, address, source, sourceOther, insurance }) {
   const lead = {
     id: randomUUID(),
     name: String(name).trim(),
     job: String(job || "").trim(),
     phone: String(phone || "").trim(),
     email: String(email || "").trim(),
-    address: "",
+    address: String(address || "").trim(),
     // insurance jobs skip "new" and start in their own bucket
     stage: insurance ? "insurance" : "new",
     insurance: insurance ? 1 : 0,
@@ -238,16 +318,23 @@ function getLeadOr404(id, res) {
 router.get("/", requireAuth("viewer"), (req, res) => {
   sweepArchive();
   const rows = db.prepare(`SELECT * FROM leads ORDER BY createdAt DESC`).all();
-  const leads = rows.map((row) => forRole(req.role, rowToLead(row)));
+  const cache = leadListCache(rows.map((row) => row.id));
+  const leads = rows.map((row) => forRole(req.role, rowToLead(row, cache)));
   res.json(leads);
 });
 
-router.post("/", requireAuth("owner"), (req, res) => {
-  const { name, job, phone, email, source, sourceOther, insurance } = req.body || {};
+// owner and office can log a lead. The shared viewer passcode cannot.
+function requireIntake(req, res, next) {
+  if (req.role === "owner" || req.role === "office") return next();
+  return res.status(403).json({ error: "Editor access required" });
+}
+
+router.post("/", requireAuth("viewer"), requireIntake, (req, res) => {
+  const { name, job, phone, email, address, source, sourceOther, insurance } = req.body || {};
   if (!name || !String(name).trim()) return res.status(400).json({ error: "Name is required" });
   if (!source || !SOURCES.has(source)) return res.status(400).json({ error: "Valid source is required" });
 
-  const lead = insertLead(db, { name, job, phone, email, source, sourceOther, insurance: insurance === true });
+  const lead = insertLead(db, { name, job, phone, email, address, source, sourceOther, insurance: insurance === true });
   res.status(201).json(forRole(req.role, rowToLead(lead)));
 });
 
@@ -264,13 +351,21 @@ const AT_OR_AFTER_COMPLETED = new Set(["completed", "paid"]);
 // transition (including reverts) stays owner-only, enforced below since
 // requireAuth only checks the floor
 const VIEWER_MOVE_TRANSITIONS = new Set(["won:scheduled", "scheduled:progress", "progress:completed"]);
+// office logs the lead and can mark it bid-sent or lost. Winning a job
+// starts scheduling, which stays with the owner and the project manager.
+export const OFFICE_MOVE_TRANSITIONS = new Set(["new:bid", "new:lost", "bid:lost", "insurance:lost"]);
+export const OFFICE_LEAD_FIELDS = new Set(["name", "job", "phone", "email", "address", "source", "sourceOther", "appointmentAt"]);
 router.post("/:id/move", requireAuth("viewer"), (req, res) => {
   const { stage, date, revert, workDays } = req.body || {};
   if (!STAGES.has(stage)) return res.status(400).json({ error: "Invalid stage" });
   const row = getLeadOr404(req.params.id, res);
   if (!row) return;
 
-  if (req.role !== "owner") {
+  if (req.role === "office") {
+    if (revert || !OFFICE_MOVE_TRANSITIONS.has(`${row.stage}:${stage}`)) {
+      return res.status(403).json({ error: "Office logins can mark a lead bid-sent or lost" });
+    }
+  } else if (req.role !== "owner") {
     const viewerAllowed = !revert && VIEWER_MOVE_TRANSITIONS.has(`${row.stage}:${stage}`);
     if (!viewerAllowed) return res.status(403).json({ error: "Editor access required" });
   }
@@ -409,9 +504,14 @@ router.post("/:id/move", requireAuth("viewer"), (req, res) => {
   // only hears about it when he's the one tagged on it
 });
 
-router.patch("/:id", requireAuth("owner"), (req, res) => {
+router.patch("/:id", requireAuth("viewer"), requireIntake, (req, res) => {
   const row = getLeadOr404(req.params.id, res);
   if (!row) return;
+
+  if (req.role === "office") {
+    const blocked = Object.keys(req.body || {}).filter((key) => !OFFICE_LEAD_FIELDS.has(key));
+    if (blocked.length) return res.status(403).json({ error: "Office logins can update contact info only" });
+  }
 
   const updates = {};
   for (const [key, value] of Object.entries(req.body || {})) {

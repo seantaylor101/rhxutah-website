@@ -23,9 +23,20 @@ function sameText(a, b) {
   return timingSafeEqual(ha, hb);
 }
 
+export function normalizeAccess(value) {
+  return value === "office" ? "office" : "clock";
+}
+
 export function publicEmployee(row) {
   if (!row) return null;
-  return { id: row.id, name: row.name, hourlyRate: row.hourlyRate, active: !!row.active, createdAt: row.createdAt };
+  return {
+    id: row.id,
+    name: row.name,
+    hourlyRate: row.hourlyRate,
+    active: !!row.active,
+    access: normalizeAccess(row.access),
+    createdAt: row.createdAt,
+  };
 }
 
 export function getEmployee(id) {
@@ -63,18 +74,19 @@ export function passcodeProblem(passcode, { exceptEmployeeId } = {}) {
   return null;
 }
 
-export function createEmployee({ name, passcode, hourlyRate }) {
+export function createEmployee({ name, passcode, hourlyRate, access }) {
   const row = {
     id: randomUUID(),
     name,
     passcodeHash: hashPasscode(passcode),
     hourlyRate,
+    access: normalizeAccess(access),
     active: 1,
     createdAt: new Date().toISOString(),
   };
   db.prepare(
-    `INSERT INTO employees (id, name, passcodeHash, hourlyRate, active, createdAt)
-     VALUES (@id, @name, @passcodeHash, @hourlyRate, @active, @createdAt)`
+    `INSERT INTO employees (id, name, passcodeHash, hourlyRate, access, active, createdAt)
+     VALUES (@id, @name, @passcodeHash, @hourlyRate, @access, @active, @createdAt)`
   ).run(row);
   return publicEmployee(row);
 }

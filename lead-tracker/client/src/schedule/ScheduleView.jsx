@@ -270,7 +270,7 @@ function AlsoLines({ need }) {
 }
 
 // One thing at a time. The rest stay folded away until asked for.
-function NeedsPanel({ data, act, onOpenLead }) {
+function NeedsPanel({ data, act, onOpenLead, readOnly }) {
   const [showAll, setShowAll] = useState(false);
   const needs = data.needs;
 
@@ -294,7 +294,7 @@ function NeedsPanel({ data, act, onOpenLead }) {
       </div>
       <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: C.muted, marginTop: 4, lineHeight: 1.45 }}>{first.detail}</div>
       <AlsoLines need={first} />
-      <NeedActions need={first} data={data} act={act} onOpenLead={onOpenLead} />
+      {!readOnly && <NeedActions need={first} data={data} act={act} onOpenLead={onOpenLead} />}
 
       {rest.length > 0 && (
         <div style={{ marginTop: 14 }}>
@@ -309,7 +309,7 @@ function NeedsPanel({ data, act, onOpenLead }) {
                   {n.date && n.kind !== "gap" && !/today|tomorrow/i.test(n.title) ? <span style={{ color: C.muted, fontWeight: 400 }}> · {relDay(n.date, data.today)}</span> : null}
                 </div>
                 <AlsoLines need={n} />
-                <NeedActions need={n} data={data} act={act} onOpenLead={onOpenLead} small />
+                {!readOnly && <NeedActions need={n} data={data} act={act} onOpenLead={onOpenLead} small />}
               </div>
             ))}
         </div>
@@ -327,7 +327,7 @@ const EMPTY_INHOUSE = "#F3DCD7"; // your crew with nothing to do: the one warm c
 // The next two working weeks as plain blocks: no names, no letters. Solid
 // = confirmed, pale = penciled in, warm = your crew has nothing that day.
 // Weekends only show if the crew works them. Tap a day to mark it off.
-function DayStrip({ crew, data, info, act }) {
+function DayStrip({ crew, data, info, act, readOnly }) {
   const days = [];
   for (let d = data.today; days.length < 10 && d < addDays(data.today, 28); d = addDays(d, 1)) {
     if (crew.workDays.includes(dayOfWeek(d)) || info.jobOnDay[d]) days.push(d);
@@ -356,8 +356,8 @@ function DayStrip({ crew, data, info, act }) {
             </div>
             <button
               type="button"
-              disabled={!!holiday}
-              onClick={() => toggleOff(d, off)}
+              disabled={!!holiday || readOnly}
+              onClick={() => { if (!readOnly) toggleOff(d, off); }}
               title={holiday || (off ? "Day off" : job ? `${job.name} · ${job.label}` : "Open")}
               style={{
                 display: "block",
@@ -415,7 +415,7 @@ function ComboLine({ job, data }) {
   );
 }
 
-function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMoveUp, canMoveDown }) {
+function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMoveUp, canMoveDown, readOnly }) {
   const [dateDraft, setDateDraft] = useState(job.start);
   const [daysDraft, setDaysDraft] = useState(String(job.days));
   const [more, setMore] = useState(false);
@@ -456,7 +456,7 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
       {open && (
         <div style={{ padding: "0 0 16px 90px", display: "flex", flexDirection: "column", gap: 12 }}>
           <ComboLine job={job} data={data} />
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {!readOnly && <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {inLine && startsBy && (
               <Btn small tone="primary" onClick={() => act(() => api.pieceStarted(job.pieceId))}>
                 Started
@@ -477,9 +477,9 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
                 Text {firstName(job.name)}
               </Btn>
             )}
-          </div>
+          </div>}
 
-          {movable && (
+          {!readOnly && movable && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <Btn small disabled={!canMoveUp} onClick={() => act(() => api.movePiece(job.pieceId, "up"))}>
                 Sooner
@@ -491,15 +491,17 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
           )}
 
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-            <button type="button" style={linkBtn} onClick={() => setMore((v) => !v)}>
-              {more ? "Fewer options" : "More options"}
-            </button>
+            {!readOnly && (
+              <button type="button" style={linkBtn} onClick={() => setMore((v) => !v)}>
+                {more ? "Fewer options" : "More options"}
+              </button>
+            )}
             <button type="button" style={linkBtn} onClick={() => onOpenLead(job.leadId)}>
               Open the job
             </button>
           </div>
 
-          {more && (
+          {!readOnly && more && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {movable && canMoveUp && (
                 <div>
@@ -562,7 +564,7 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
   );
 }
 
-function CrewLane({ crew, data, act, onOpenLead }) {
+function CrewLane({ crew, data, act, onOpenLead, readOnly }) {
   const info = laneInfo(data, crew);
   const [openId, setOpenId] = useState(null);
   const todayOff = crew.offDays.includes(data.today);
@@ -575,7 +577,7 @@ function CrewLane({ crew, data, act, onOpenLead }) {
           <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 17, color: C.ink }}>{crew.name}</span>
           <span style={{ fontFamily: FONT_BODY, fontSize: 12.5, color: C.muted }}>{crew.kind === "inhouse" ? "your crew" : "sub"}</span>
         </div>
-        {crew.workDays.includes(dayOfWeek(data.today)) && (
+        {!readOnly && crew.workDays.includes(dayOfWeek(data.today)) && (
           <button
             type="button"
             style={{ ...linkBtn, color: todayOff ? C.rust : C.muted, fontWeight: 600, fontSize: 13 }}
@@ -589,7 +591,7 @@ function CrewLane({ crew, data, act, onOpenLead }) {
         )}
       </div>
 
-      <DayStrip crew={crew} data={data} info={info} act={act} />
+      <DayStrip crew={crew} data={data} info={info} act={act} readOnly={readOnly} />
       <LaneSummary crew={crew} data={data} info={info} />
 
       <div style={{ marginTop: 10 }}>
@@ -602,6 +604,7 @@ function CrewLane({ crew, data, act, onOpenLead }) {
               crew={crew}
               crews={data.crews}
               data={data}
+              readOnly={readOnly}
               act={act}
               onOpenLead={onOpenLead}
               open={openId === job.pieceId}
@@ -839,7 +842,7 @@ function CrewsModal({ data, act, lastErrorRef, onClose }) {
 
 // ── the screen ────────────────────────────────────────────────────────
 
-export function ScheduleView({ editable, onOpenLead }) {
+export function ScheduleView({ editable, onOpenLead, readOnly = false }) {
   const { data, error, busy, act, lastErrorRef } = useSchedule();
   const [showCrews, setShowCrews] = useState(false);
 
@@ -870,11 +873,11 @@ export function ScheduleView({ editable, onOpenLead }) {
               </div>
             </div>
           )}
-          <NeedsPanel data={data} act={act} onOpenLead={onOpenLead} />
+          <NeedsPanel data={data} act={act} onOpenLead={onOpenLead} readOnly={readOnly} />
           {data.crews
             .filter((crew) => crew.kind === "inhouse" || data.jobs.some((j) => j.crewId === crew.id))
             .map((crew) => (
-              <CrewLane key={crew.id} crew={crew} data={data} act={act} onOpenLead={onOpenLead} />
+              <CrewLane key={crew.id} crew={crew} data={data} act={act} onOpenLead={onOpenLead} readOnly={readOnly} />
             ))}
           <IdleCrews crews={data.crews.filter((crew) => crew.kind !== "inhouse" && !data.jobs.some((j) => j.crewId === crew.id))} />
           <div style={{ display: "flex", gap: 14, justifyContent: "center", fontFamily: FONT_BODY, fontSize: 12, color: C.muted }}>
