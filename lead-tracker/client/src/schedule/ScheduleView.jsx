@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { api } from "../api.js";
 import { JOB_TYPES, addDays, dayOfWeek, holidayName } from "../../../shared/schedule.js";
 
@@ -90,6 +90,7 @@ export function useSchedule() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const lastErrorRef = useRef("");
 
   const reload = useCallback(() => {
     api
@@ -108,19 +109,21 @@ export function useSchedule() {
   // every action returns the whole fresh schedule
   const act = useCallback(async (fn) => {
     setBusy(true);
+    lastErrorRef.current = "";
     try {
       setData(await fn());
       setError("");
       return true;
     } catch (err) {
-      setError(err.message || "That didn't save. Try again.");
+      lastErrorRef.current = err.message || "That didn't save. Try again.";
+      setError(lastErrorRef.current);
       return false;
     } finally {
       setBusy(false);
     }
   }, []);
 
-  return { data, error, busy, reload, act };
+  return { data, error, busy, reload, act, lastErrorRef };
 }
 
 // per-crew lookups the screen needs over and over
@@ -133,7 +136,7 @@ function laneInfo(data, crew) {
 
 // ── shared bits ───────────────────────────────────────────────────────
 
-function Btn({ children, onClick, tone = "plain", disabled, href, small }) {
+function Btn({ children, onClick, tone = "plain", disabled, href, small, type = "button", form }) {
   const tones = {
     primary: { background: C.accent, color: "#fff", border: `1px solid ${C.accent}` },
     plain: { background: C.surface, color: C.ink, border: `1px solid ${C.border}` },
@@ -163,7 +166,7 @@ function Btn({ children, onClick, tone = "plain", disabled, href, small }) {
     );
   }
   return (
-    <button type="button" style={style} onClick={onClick} disabled={disabled}>
+    <button type={type} form={form} style={style} onClick={onClick} disabled={disabled}>
       {children}
     </button>
   );
@@ -630,22 +633,38 @@ function IdleCrews({ crews }) {
 
 // ── crews & subs setup (owner) ────────────────────────────────────────
 
+const CREW_FORM_ID = "rhx-crew-form";
+
 const TRADE_OPTIONS = [...JOB_TYPES.map((t) => ({ key: t.key, label: t.label })), { key: "other", label: "Other" }];
 
-function CrewForm({ crew, onSave, onDelete, onCancel }) {
+function CrewForm({ crew, onSave, saving, formId }) {
   const [name, setName] = useState(crew?.name || "");
   const [kind, setKind] = useState(crew?.kind || "sub");
   const [workDays, setWorkDays] = useState(crew?.workDays || [1, 2, 3, 4, 5]);
   const [trades, setTrades] = useState(crew?.trades || []);
   const [phone, setPhone] = useState(crew?.phone || "");
   const [email, setEmail] = useState(crew?.email || "");
+  const formRef = useRef(null);
+  // bring the form into view inside the sheet when it opens (it's below the
+  // crew list, which grows with every crew added)
+  useEffect(() => {
+    formRef.current?.scrollIntoView({ block: "nearest" });
+  }, []);
   const toggle = (list, set, v) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   return (
-    <div style={{ background: C.surfaceMuted, borderRadius: 10, padding: 14, marginTop: 10 }}>
+    <form
+      id={formId}
+      ref={formRef}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!saving && name.trim() && workDays.length) onSave({ name: name.trim(), kind, workDays, trades, phone: phone.trim(), email: email.trim() });
+      }}
+      style={{ background: C.surfaceMuted, borderRadius: 10, padding: 14, marginTop: 10 }}
+    >
       <label style={fieldLabel}>
         Name
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Mike's Gutters" style={{ ...input, width: "100%", marginTop: 4 }} />
+        <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Mike's Gutters" style={{ ...input, width: "100%", marginTop: 4 }} />
       </label>
 
       <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
@@ -655,7 +674,7 @@ function CrewForm({ crew, onSave, onDelete, onCancel }) {
         </label>
         <label style={{ ...fieldLabel, flex: "1 1 160px" }}>
           Email <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span>
-          <input type="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" style={{ ...input, width: "100%", marginTop: 4 }} />
+          <input type="text" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" style={{ ...input, width: "100%", marginTop: 4 }} />
         </label>
       </div>
 
@@ -698,23 +717,15 @@ function CrewForm({ crew, onSave, onDelete, onCancel }) {
           : "Nothing picked: only gets jobs you hand to them."}
       </div>
 
-      <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
-        <Btn tone="primary" disabled={!name.trim() || !workDays.length} onClick={() => onSave({ name: name.trim(), kind, workDays, trades, phone: phone.trim(), email: email.trim() })}>
-          Save
-        </Btn>
-        <Btn onClick={onCancel}>Cancel</Btn>
-        {onDelete && (
-          <Btn tone="danger" onClick={onDelete}>
-            Remove
-          </Btn>
-        )}
-      </div>
-    </div>
+    </form>
   );
 }
 
-function CrewsModal({ data, act, onClose }) {
+function CrewsModal({ data, act, lastErrorRef, onClose }) {
   const [editing, setEditing] = useState(null); // crew id | "new" | null
+  const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const viewport = useVisualViewportBox();
   useEffect(() => {
     window.history.pushState({ rhxModal: true }, "");
     const pop = () => onClose();
@@ -722,37 +733,54 @@ function CrewsModal({ data, act, onClose }) {
     return () => window.removeEventListener("popstate", pop);
   }, []);
 
-  const save = (body) =>
-    act(() => (editing === "new" ? api.addCrew(body) : api.editCrew(editing, body))).then((ok) => ok && setEditing(null));
+  const editingCrew = editing && editing !== "new" ? data.crews.find((c) => c.id === editing) : null;
+
+  const startEditing = (which) => {
+    setFormError("");
+    setEditing(which);
+  };
+
+  const save = async (body) => {
+    if (saving) return;
+    setSaving(true);
+    setFormError("");
+    const ok = await act(() => (editing === "new" ? api.addCrew(body) : api.editCrew(editing, body)));
+    setSaving(false);
+    if (ok) setEditing(null);
+    // the schedule screen's error line sits behind this sheet, so repeat it here
+    else setFormError((lastErrorRef && lastErrorRef.current) || "That didn't save. Try again.");
+  };
+
+  // Sit inside the part of the screen the iPhone keyboard leaves visible.
+  // above the app's own bottom-sheet prompts (notifications, monthly goal,
+  // maps), which share z-index 50 and are rendered later, so they used to
+  // sit on top of this sheet and swallow taps on it
+  const overlayStyle = { ...overlay, zIndex: 65, ...(viewport ? { top: viewport.top, height: viewport.height, bottom: "auto" } : null) };
 
   return (
-    <div style={overlay} onClick={onClose}>
+    <div style={overlayStyle} onClick={onClose}>
       <div style={sheet} onClick={(e) => e.stopPropagation()}>
+        <div style={{ flexShrink: 0, padding: "22px 20px 0" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 19, color: C.ink }}>Crews & subs</div>
           <Btn small tone="quiet" onClick={onClose}>
             Done
           </Btn>
         </div>
+        {!editing && (
         <div style={{ fontFamily: FONT_BODY, fontSize: 13.5, color: C.muted, marginTop: 6 }}>
           Each crew gets its own line, so a sub's schedule never moves your crew's. When a job is won it goes to the crew set up for that kind of work, your own crew first.
         </div>
+        )}
+        </div>
+
+        <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: "0 20px 20px", WebkitOverflowScrolling: "touch" }}>
 
         {data.crews.map((crew) =>
           editing === crew.id ? (
-            <CrewForm
-              key={crew.id}
-              crew={crew}
-              onSave={save}
-              onCancel={() => setEditing(null)}
-              onDelete={() => {
-                if (window.confirm(`Remove ${crew.name}? Their jobs go back to being assigned automatically.`)) {
-                  act(() => api.deleteCrew(crew.id)).then((ok) => ok && setEditing(null));
-                }
-              }}
-            />
+            <CrewForm key={crew.id} formId={CREW_FORM_ID} crew={crew} onSave={save} saving={saving} />
           ) : (
-            <button key={crew.id} type="button" onClick={() => setEditing(crew.id)} style={{ ...crewListRow }}>
+            <button key={crew.id} type="button" onClick={() => startEditing(crew.id)} style={{ ...crewListRow }}>
               <span>
                 <b>{crew.name}</b>
                 <span style={{ color: C.muted }}>
@@ -767,12 +795,41 @@ function CrewsModal({ data, act, onClose }) {
         )}
 
         {editing === "new" ? (
-          <CrewForm onSave={save} onCancel={() => setEditing(null)} />
+          <CrewForm formId={CREW_FORM_ID} onSave={save} saving={saving} />
         ) : (
           <div style={{ marginTop: 14 }}>
-            <Btn tone="primary" onClick={() => setEditing("new")}>
+            <Btn tone="primary" onClick={() => startEditing("new")}>
               + Add a crew or sub
             </Btn>
+          </div>
+        )}
+        </div>
+
+        {editing && (
+          <div style={sheetFooter}>
+            {formError && (
+              <div role="alert" style={{ marginBottom: 10, padding: "10px 12px", borderRadius: 8, background: "#fbeaea", border: `1px solid ${C.rust}`, color: C.rust, fontFamily: FONT_BODY, fontSize: 14, fontWeight: 600 }}>
+                {formError}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <Btn tone="primary" type="submit" form={CREW_FORM_ID} disabled={saving}>
+                {saving ? "Saving…" : "Save"}
+              </Btn>
+              <Btn onClick={() => startEditing(null)}>Cancel</Btn>
+              {editingCrew && (
+                <Btn
+                  tone="danger"
+                  onClick={() => {
+                    if (window.confirm(`Remove ${editingCrew.name}? Their jobs go back to being assigned automatically.`)) {
+                      act(() => api.deleteCrew(editingCrew.id)).then((ok) => ok && setEditing(null));
+                    }
+                  }}
+                >
+                  Remove
+                </Btn>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -783,7 +840,7 @@ function CrewsModal({ data, act, onClose }) {
 // ── the screen ────────────────────────────────────────────────────────
 
 export function ScheduleView({ editable, onOpenLead }) {
-  const { data, error, busy, act } = useSchedule();
+  const { data, error, busy, act, lastErrorRef } = useSchedule();
   const [showCrews, setShowCrews] = useState(false);
 
   return (
@@ -825,7 +882,7 @@ export function ScheduleView({ editable, onOpenLead }) {
             <Legend color={PENCILED} label="Penciled in" />
             <Legend color={EMPTY_INHOUSE} label="Open" />
           </div>
-          {showCrews && <CrewsModal data={data} act={act} onClose={() => setShowCrews(false)} />}
+          {showCrews && <CrewsModal data={data} act={act} lastErrorRef={lastErrorRef} onClose={() => setShowCrews(false)} />}
         </>
       )}
     </div>
@@ -952,6 +1009,39 @@ function chip(on) {
   };
 }
 
+// Keeps a bottom sheet inside the part of the screen the on-screen keyboard
+// leaves visible (iPhone Safari shrinks the visual viewport, not the layout
+// one, so a plain inset:0 overlay ends up partly behind the keyboard).
+function useVisualViewportBox() {
+  const read = () => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    return vv ? { top: vv.offsetTop, height: vv.height } : null;
+  };
+  const [box, setBox] = useState(read);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return undefined;
+    const update = () => setBox({ top: vv.offsetTop, height: vv.height });
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+    };
+  }, []);
+  return box;
+}
+
+// Save / Cancel bar fixed at the bottom of the Crews & subs sheet (outside
+// the scrolling part), so it's always on screen, keyboard open or not
+const sheetFooter = {
+  flexShrink: 0,
+  padding: "12px 20px calc(16px + env(safe-area-inset-bottom, 0px))",
+  borderTop: `1px solid ${C.border}`,
+  background: C.surface,
+};
+
 const overlay = {
   position: "fixed",
   inset: 0,
@@ -965,11 +1055,12 @@ const overlay = {
 const sheet = {
   background: C.surface,
   borderRadius: "16px 16px 0 0",
-  padding: "22px 20px 30px",
   width: "100%",
   maxWidth: 520,
-  maxHeight: "88vh",
-  overflowY: "auto",
+  maxHeight: "88%",
+  overflow: "hidden",
+  display: "flex",
+  flexDirection: "column",
 };
 
 const crewListRow = {
