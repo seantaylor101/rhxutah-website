@@ -275,8 +275,48 @@ immediate cutoff, also rotate `SESSION_SECRET`, which invalidates every existing
 | POST   | /api/measure/lead/:leadId/report | viewer | start a measurement report (background) |
 | GET    | /api/measure/lead/:leadId/report | viewer | latest report: status, progress, result |
 | GET    | /api/measure/lead/:leadId/export.zip | viewer | photos + measurement.json in one zip |
+| GET    | /api/schedule | viewer | every crew's lane (with phone/email), each crew visit with dates and started/done, and the "Needs you" list |
+| POST   | /api/schedule/crews | owner | add a crew or sub: `name`, `kind` (`inhouse`/`sub`), `workDays`, `trades`, optional `phone`, `email` |
+| PATCH  | /api/schedule/crews/:id | owner | edit any of those fields (leave a field out to keep it; send `""` to clear phone/email) |
+| DELETE | /api/schedule/crews/:id | owner | remove a crew (its jobs are re-assigned automatically) |
+| POST   | /api/schedule/crews/:id/off-days | viewer | rain day / day off / sub booked elsewhere: `{ date, off }` |
+| PATCH  | /api/schedule/pieces/:id | viewer | change one crew visit: `crewId`, `startDate`, `days`, `locked` |
+| POST   | /api/schedule/pieces/:id/move | viewer | move a visit `up`, `down` or to the `front` of its crew's line |
+| POST   | /api/schedule/pieces/:id/started | viewer | mark a crew visit started |
+| POST   | /api/schedule/pieces/:id/done | viewer | mark a crew visit done |
+| POST   | /api/schedule/jobs/:leadId/confirm | viewer | "the customer's been told": lock the dates, Won → Scheduled |
 | GET    | /api/activity/log | viewer | lead/warranty stage-move history            |
 | GET    | /api/activity/access | owner | project-manager (viewer) app-open history |
+
+## Bot / service login (`BOT_API_KEY`)
+
+An assistant or script can call the API without the passcode login by sending
+`Authorization: Bearer <key>`, where `<key>` is the value of the **`BOT_API_KEY`**
+environment variable (set it where the other secrets live; never commit it).
+
+- **Off by default.** If `BOT_API_KEY` is unset, or shorter than 24 characters, Bearer
+  headers are ignored entirely. Generate one with `openssl rand -hex 32`.
+- **Compared in constant time**, and a wrong or missing key behaves exactly like not being
+  signed in (401).
+- **Owner-level, but only on the job-side routes:** `/api/schedule`, `/api/leads` (job details,
+  scope of work, photos, start dates, payees), `/api/warranty`, `/api/activity` and
+  `/api/auth/me`. Payroll, backups, Google Drive, settings, house measuring and the employee
+  time clock still need the passcode login.
+- The normal passcode/cookie login is unchanged.
+- To rotate the key, change `BOT_API_KEY` and restart; the old key stops working immediately.
+
+```bash
+# read the schedule (crews, their phone numbers, every visit, what needs attention)
+curl -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule
+
+# mark a crew visit started, then done
+curl -X POST -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule/pieces/<pieceId>/started
+curl -X POST -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule/pieces/<pieceId>/done
+```
+
+Crews (and subs) carry an optional `phone` and `email`, edited under **Schedule → Crews & subs**.
+A sub or PM added to a job (`payees`) can also carry optional `phone` / `email` through the
+payee endpoints.
 
 ## Crew schedule ("Up Next")
 

@@ -1,5 +1,6 @@
 import { COOKIE_NAME, verifySession } from "../auth.js";
 import { getActiveEmployee } from "../employees.js";
+import { isValidBotRequest, botMayUse } from "../botAuth.js";
 
 // minRole:
 //   "viewer"   — owner or viewer (the lead board). Employee logins are
@@ -8,8 +9,18 @@ import { getActiveEmployee } from "../employees.js";
 //   "employee" — an employee login whose employee is still active; sets
 //                req.employee
 //   "any"      — any valid session (used by /auth/me)
+//
+// A valid `Authorization: Bearer <BOT_API_KEY>` header counts as the owner on
+// the job-side routes listed in botAuth.js (never "employee" routes, payroll,
+// backups, Drive or settings). The passcode cookie login is unchanged.
 export function requireAuth(minRole = "viewer") {
   return (req, res, next) => {
+    if (minRole !== "employee" && req.headers.authorization && botMayUse(req.baseUrl) && isValidBotRequest(req.headers.authorization)) {
+      req.role = "owner";
+      req.bot = true;
+      return next();
+    }
+
     const token = req.cookies[COOKIE_NAME];
     const session = token && verifySession(token);
     if (!session) return res.status(401).json({ error: "Not authenticated" });

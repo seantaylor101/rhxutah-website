@@ -637,6 +637,8 @@ function CrewForm({ crew, onSave, onDelete, onCancel }) {
   const [kind, setKind] = useState(crew?.kind || "sub");
   const [workDays, setWorkDays] = useState(crew?.workDays || [1, 2, 3, 4, 5]);
   const [trades, setTrades] = useState(crew?.trades || []);
+  const [phone, setPhone] = useState(crew?.phone || "");
+  const [email, setEmail] = useState(crew?.email || "");
   const toggle = (list, set, v) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   return (
@@ -645,6 +647,17 @@ function CrewForm({ crew, onSave, onDelete, onCancel }) {
         Name
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Mike's Gutters" style={{ ...input, width: "100%", marginTop: 4 }} />
       </label>
+
+      <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+        <label style={{ ...fieldLabel, flex: "1 1 160px" }}>
+          Phone <span style={{ color: C.muted, fontWeight: 400 }}>(to text them)</span>
+          <input type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(801) 555-0123" style={{ ...input, width: "100%", marginTop: 4 }} />
+        </label>
+        <label style={{ ...fieldLabel, flex: "1 1 160px" }}>
+          Email <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span>
+          <input type="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" style={{ ...input, width: "100%", marginTop: 4 }} />
+        </label>
+      </div>
 
       <div style={{ ...fieldLabel, marginTop: 12 }}>Who is it?</div>
       <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
@@ -686,7 +699,7 @@ function CrewForm({ crew, onSave, onDelete, onCancel }) {
       </div>
 
       <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
-        <Btn tone="primary" disabled={!name.trim() || !workDays.length} onClick={() => onSave({ name: name.trim(), kind, workDays, trades })}>
+        <Btn tone="primary" disabled={!name.trim() || !workDays.length} onClick={() => onSave({ name: name.trim(), kind, workDays, trades, phone: phone.trim(), email: email.trim() })}>
           Save
         </Btn>
         <Btn onClick={onCancel}>Cancel</Btn>
@@ -745,6 +758,7 @@ function CrewsModal({ data, act, onClose }) {
                 <span style={{ color: C.muted }}>
                   {" "}
                   · {crew.kind === "inhouse" ? "In-house" : "Sub"} · {crew.workDays.map((d) => WEEKDAY_SHORT[d].slice(0, 2)).join(" ")}
+                  {crew.phone ? ` · ${crew.phone}` : ""}
                 </span>
               </span>
               <span style={{ color: C.accent, fontWeight: 700 }}>Edit</span>
