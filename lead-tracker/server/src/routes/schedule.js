@@ -95,6 +95,14 @@ router.get("/", requireAuth("viewer"), (req, res) => {
   res.json(snapshot(req.role));
 });
 
+// Read-only copy of GET / for the dispatch bot. Same response, built from
+// the dates already stored. presentSchedule does not run the scheduler,
+// sync visits, or sweep the archive, and it writes nothing. Registered
+// before any /:param route so "snapshot" is not captured as an id.
+router.get("/snapshot", requireAuth("viewer"), (req, res) => {
+  res.json(snapshot(req.role, { persist: false }));
+});
+
 // ── crews ─────────────────────────────────────────────────────────────
 
 router.post("/crews", requireAuth("owner"), (req, res) => {
