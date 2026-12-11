@@ -32,6 +32,7 @@ const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
 
 export default function PayrollScreen({ onClose }) {
   const [employees, setEmployees] = useState(null);
+  const [crews, setCrews] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [settings, setSettings] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -42,6 +43,7 @@ export default function PayrollScreen({ onClose }) {
     try {
       const res = await api.listEmployees();
       setEmployees(res.employees);
+      setCrews(res.crews || []);
       setSelectedId((id) => (id && res.employees.some((e) => e.id === id) ? id : res.employees.find((e) => e.active)?.id || res.employees[0]?.id || null));
     } catch (e) {
       setError(e.message);
@@ -116,8 +118,8 @@ export default function PayrollScreen({ onClose }) {
           <div style={{ ...card, textAlign: "center", padding: 28 }}>
             <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 17, color: C.ink }}>No employees yet</div>
             <div style={{ fontSize: 13.5, color: C.muted, margin: "6px 0 14px" }}>
-              Add one and give him his own passcode — he signs in on his phone at the same address you use, and only sees
-              his time clock.
+              Add one and give him his own passcode — he signs in on his phone at the same address you use. In-house
+              crew sees today's job. Everyone else only sees the time clock.
             </div>
             <button onClick={() => setShowAdd(true)} style={btnPrimary}>
               Add employee
@@ -130,6 +132,7 @@ export default function PayrollScreen({ onClose }) {
             key={selected.id}
             employee={selected}
             settings={settings}
+            crews={crews}
             onEmployeeChanged={loadEmployees}
             onOpenSettings={() => setShowSettings(true)}
           />
@@ -138,6 +141,7 @@ export default function PayrollScreen({ onClose }) {
 
       {showAdd && (
         <EmployeeSheet
+          crews={crews}
           onClose={() => setShowAdd(false)}
           onSaved={async (emp) => {
             setShowAdd(false);
@@ -160,7 +164,7 @@ export default function PayrollScreen({ onClose }) {
   );
 }
 
-function EmployeePayroll({ employee, settings, onEmployeeChanged, onOpenSettings }) {
+function EmployeePayroll({ employee, settings, crews, onEmployeeChanged, onOpenSettings }) {
   const [periodStart, setPeriodStart] = useState(null);
   const [report, setReport] = useState(null);
   const [err, setErr] = useState("");
@@ -347,6 +351,7 @@ function EmployeePayroll({ employee, settings, onEmployeeChanged, onOpenSettings
       {showEdit && (
         <EmployeeSheet
           employee={employee}
+          crews={crews}
           onClose={() => setShowEdit(false)}
           onSaved={() => {
             setShowEdit(false);
@@ -829,10 +834,12 @@ function SubmitSheet({ employee, report, payrollEmail, onClose, onSubmitted }) {
   );
 }
 
-function EmployeeSheet({ employee, onClose, onSaved }) {
+function EmployeeSheet({ employee, crews = [], onClose, onSaved }) {
+  const inhouse = crews.filter((c) => c.kind === "inhouse");
   const [name, setName] = useState(employee?.name || "");
   const [rate, setRate] = useState(employee ? String(employee.hourlyRate) : "");
   const [passcode, setPasscode] = useState("");
+  const [crewId, setCrewId] = useState(employee?.crewId || (!employee && inhouse.length === 1 ? inhouse[0].id : ""));
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -840,7 +847,7 @@ function EmployeeSheet({ employee, onClose, onSaved }) {
     setBusy(true);
     setErr("");
     try {
-      const body = { name, hourlyRate: Number(rate), ...(passcode ? { passcode } : {}), ...extra };
+      const body = { name, hourlyRate: Number(rate), crewId, ...(passcode ? { passcode } : {}), ...extra };
       onSaved(employee ? await api.editEmployee(employee.id, body) : await api.addEmployee(body));
     } catch (e) {
       setErr(e.message);
@@ -858,9 +865,20 @@ function EmployeeSheet({ employee, onClose, onSaved }) {
         <input value={rate} onChange={(e) => setRate(e.target.value)} type="number" inputMode="decimal" min="0" step="0.01" style={input} />
         <label style={label}>{employee ? "New passcode (leave blank to keep his current one)" : "His passcode (6+ characters)"}</label>
         <input value={passcode} onChange={(e) => setPasscode(e.target.value)} style={input} autoComplete="off" placeholder={employee ? "••••••" : "e.g. mike2026"} />
+        <label style={label}>Crew</label>
+        <select value={crewId} onChange={(e) => setCrewId(e.target.value)} style={input}>
+          <option value="">Not on a crew</option>
+          {crews.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+              {c.kind === "sub" ? " · sub" : ""}
+            </option>
+          ))}
+        </select>
         <div style={{ fontSize: 12.5, color: C.muted, marginTop: 6, lineHeight: 1.5 }}>
-          He signs in at the same Lead Hammer address with this passcode and only sees his time clock — never leads, jobs, or
-          pay. Passcodes are stored scrambled, so write it down before you save.
+          He signs in at the same Lead Hammer address with this passcode. In-house crew sees today's job and can tap On my
+          way. A sub only clocks time. He never sees leads or pay. Passcodes are stored scrambled, so write it down before
+          you save.
         </div>
         {err && <div style={errorText}>{err}</div>}
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 18 }}>

@@ -190,6 +190,15 @@ Tests for the geometry: `node --test shared/*.test.js server/src/measure/*.test.
 Started earlier?" (the earlier stretch goes to the owner for approval), "Forgot to clock out?"
 (applies right away — it can only lower hours), and "Add a shift I missed".
 
+**On my way (in-house crew):** Dave and Taylor's crew sees today's scheduled job above the clock,
+with the customer address and an On my way button beside it. One tap records who, when, and which
+visit. The button then shows that time and a second tap the same day does not record again. No GPS
+and no text is sent.
+
+**Clocking in to a job:** before Clock In, he picks the scheduled visit. It starts on today's visit
+for his crew. The shift is saved with that visit. "No specific job" still clocks in the way it
+always has.
+
 **GPS:** taken at every punch, and every ~2 min (or 100 m moved) while he's clocked in *and the app is
 open on screen*. Web apps can't read location in the background or with the phone locked, and nothing
 is recorded off the clock — so there's no GPS for time he wasn't clocked in. For a missed-punch request
@@ -286,6 +295,11 @@ immediate cutoff, also rotate `SESSION_SECRET`, which invalidates every existing
 | POST   | /api/schedule/pieces/:id/done | viewer | mark a crew visit done |
 | POST   | /api/schedule/jobs/:leadId/confirm | viewer | "the customer's been told": lock the dates, Won → Scheduled |
 | GET    | /api/activity/log | viewer | lead/warranty stage-move history            |
+| GET    | /api/clock/status | viewer, bot key (GET only) | clock-in/out, the visit each shift is tied to, and on-my-way events for one Utah day. Writes nothing |
+| GET    | /api/schedule/snapshot | viewer, bot key | same schedule as GET /api/schedule, from stored dates, plus job notes, sub instructions, hours, materials pickup, and customerNotifiedAt. Writes nothing |
+| PATCH  | /api/schedule/pieces/:id/details | viewer, bot key | set one visit's hours and materials-pickup flag. Does not move dates |
+| POST   | /api/schedule/pieces/:id/customer-notified | viewer, bot key | set or clear `customerNotifiedAt` on one visit. Writes only that column |
+| POST   | /api/timeclock/on-my-way | employee | in-house crew: record one on-my-way tap for a visit (`pieceId`). A second tap that day is ignored |
 | GET    | /api/activity/access | owner | project-manager (viewer) app-open history |
 
 ## Bot / service login (`BOT_API_KEY`)
@@ -300,14 +314,19 @@ environment variable (set it where the other secrets live; never commit it).
   signed in (401).
 - **Owner-level, but only on the job-side routes:** `/api/schedule`, `/api/leads` (job details,
   scope of work, photos, start dates, payees), `/api/warranty`, `/api/activity` and
-  `/api/auth/me`. Payroll, backups, Google Drive, settings, house measuring and the employee
-  time clock still need the passcode login.
+  `/api/auth/me`. **GET `/api/clock/status`** is also allowed, and only as a read: the key cannot
+  POST, punch the clock, or send On my way. Payroll, backups, Google Drive, settings, house
+  measuring and the employee time clock still need the passcode login.
 - The normal passcode/cookie login is unchanged.
 - To rotate the key, change `BOT_API_KEY` and restart; the old key stops working immediately.
 
 ```bash
 # read the schedule (crews, their phone numbers, every visit, what needs attention)
 curl -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule
+
+# read clock-in/out, the visit each person is clocked to, and on-my-way taps.
+# date is optional (defaults to today in Utah). This call does not write.
+curl -H "Authorization: Bearer $BOT_API_KEY" "https://<your-app>/api/clock/status?date=2026-12-11"
 
 # mark a crew visit started, then done
 curl -X POST -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule/pieces/<pieceId>/started
@@ -318,6 +337,24 @@ curl -X PATCH -H "Authorization: Bearer $BOT_API_KEY" -H "Content-Type: applicat
   -d '{"parts":[{"trade":"roof","crewId":"<erick-crew-id>"},{"types":["sidingFull","soffitFascia"],"crewId":"<fredy-crew-id>"}]}' \
   https://<your-app>/api/schedule/pieces/<pieceId>
 ```
+
+`GET /api/schedule/snapshot` is the same shape as `GET /api/schedule` and adds, on each visit:
+`instructions` (the job notes), `subInstructions` (`[{ id, name, instructions }]` for subs who have
+instructions), `estimatedHours`, `materialsPickupEnRoute`, `materialsPickupLocation`, and
+`customerNotifiedAt`. It does not reschedule or write.
+
+```bash
+# record that the customer was told about this visit (writes only that timestamp)
+curl -X POST -H "Authorization: Bearer $BOT_API_KEY" -H "Content-Type: application/json" \
+  -d '{"at":"2026-12-11T15:30:00.000Z"}' \
+  https://<your-app>/api/schedule/pieces/<pieceId>/customer-notified
+```
+
+`GET /api/clock/status` returns `{ date, crews: [{ id, name, kind, users }] }`. Each user is
+`{ id, name, entries, onMyWay }`. An entry is `{ id, clockIn, clockOut, status, pieceId, leadId, job }`.
+An on-my-way event is `{ id, at, pieceId, leadId, job }`. `job` is
+`{ pieceId, leadId, name, address, label, start, end }` or null. Pay rates are not included.
+The call does not reschedule or write.
 
 Crews (and subs) carry an optional `phone` and `email`, edited under **Schedule → Crews & subs**.
 A sub or PM added to a job (`payees`) can also carry optional `phone` / `email` through the

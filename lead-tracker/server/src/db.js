@@ -227,6 +227,20 @@ db.exec(`
   );
 `);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_job_pieces_leadId ON job_pieces (leadId)`);
+// How long this visit takes, whether materials are picked up on the way,
+// and when the customer was told the crew is coming. All optional. Existing
+// visits stay as they were: hours and the notified time empty, pickup off.
+{
+  const pieceColumns = new Set(db.prepare(`PRAGMA table_info(job_pieces)`).all().map((c) => c.name));
+  if (!pieceColumns.has("estimatedHours")) db.exec(`ALTER TABLE job_pieces ADD COLUMN estimatedHours REAL`);
+  if (!pieceColumns.has("materialsPickupEnRoute")) {
+    db.exec(`ALTER TABLE job_pieces ADD COLUMN materialsPickupEnRoute INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!pieceColumns.has("materialsPickupLocation")) {
+    db.exec(`ALTER TABLE job_pieces ADD COLUMN materialsPickupLocation TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!pieceColumns.has("customerNotifiedAt")) db.exec(`ALTER TABLE job_pieces ADD COLUMN customerNotifiedAt TEXT`);
+}
 // older versions saved some start dates as full timestamps; the scheduler
 // and everything since use plain "YYYY-MM-DD"
 db.exec(`UPDATE leads SET startDate = substr(startDate, 1, 10) WHERE length(startDate) > 10`);
@@ -530,8 +544,9 @@ if (!db.prepare(`PRAGMA table_info(measure_photos)`).all().some((c) => c.name ==
 
 // ── Employee time clock + payroll ──────────────────────────────────────
 // Employees sign in with their own passcode (stored only as a salted scrypt
-// hash) and see nothing but their own time clock. See employees.js,
-// payroll.js, routes/timeclock.js (employee side), routes/payroll.js (owner).
+// hash) and see their time clock. An in-house crew also sees today's job.
+// See employees.js, payroll.js, routes/timeclock.js (employee side),
+// routes/payroll.js (owner), routes/clock.js (read-only bot status).
 db.exec(`
   CREATE TABLE IF NOT EXISTS employees (
     id TEXT PRIMARY KEY,
@@ -542,6 +557,12 @@ db.exec(`
     createdAt TEXT NOT NULL
   );
 `);
+// which crew this person works on. Empty means "the only in-house crew"
+// when the company has just one (Dave and Taylor). Never rewritten here.
+{
+  const employeeColumns = new Set(db.prepare(`PRAGMA table_info(employees)`).all().map((c) => c.name));
+  if (!employeeColumns.has("crewId")) db.exec(`ALTER TABLE employees ADD COLUMN crewId TEXT`);
+}
 
 // one row per shift. clockOut NULL = still on the clock.
 // source: 'app' (tapped the button), 'manual' (owner added/edited it),
@@ -562,6 +583,33 @@ db.exec(`
   );
 `);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_time_entries_emp ON time_entries (employeeId, clockIn)`);
+// the scheduled visit a shift was clocked in to. Both empty on every shift
+// recorded before this existed. Additive only — nothing is backfilled.
+{
+  const entryColumns = new Set(db.prepare(`PRAGMA table_info(time_entries)`).all().map((c) => c.name));
+  if (!entryColumns.has("pieceId")) db.exec(`ALTER TABLE time_entries ADD COLUMN pieceId TEXT`);
+  if (!entryColumns.has("leadId")) db.exec(`ALTER TABLE time_entries ADD COLUMN leadId TEXT`);
+}
+
+// "On my way" taps from an in-house crew phone. One row per person, per
+// visit, per Utah day — a second tap the same day does not add a row.
+// day is the business-local YYYY-MM-DD so the read can filter without
+// rewriting anything else.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS on_my_way_events (
+    id TEXT PRIMARY KEY,
+    employeeId TEXT NOT NULL,
+    crewId TEXT,
+    pieceId TEXT NOT NULL,
+    leadId TEXT NOT NULL,
+    day TEXT NOT NULL,
+    createdAt TEXT NOT NULL
+  );
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_on_my_way_day ON on_my_way_events (day, employeeId)`);
+db.exec(
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_on_my_way_once ON on_my_way_events (employeeId, pieceId, day)`
+);
 
 // GPS fixes from the employee's phone while on the clock. kind: 'in' / 'out'
 // (taken at the tap) or 'track' (while the app is open during a shift)

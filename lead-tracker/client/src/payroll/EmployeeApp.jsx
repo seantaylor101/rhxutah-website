@@ -144,13 +144,20 @@ export default function EmployeeApp({ employee, onLogout }) {
   const [lateTime, setLateTime] = useState("");
   const [showMissed, setShowMissed] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const [pieceId, setPieceId] = useState("");
+  const [wayBusy, setWayBusy] = useState("");
+  const [wayError, setWayError] = useState("");
+  const pieceTouched = useRef(false);
+  const wayLock = useRef(false);
 
   const open = status?.open || null;
   const gps = useShiftGps(!!open);
 
   const load = useCallback(async () => {
     try {
-      setStatus(await api.clockStatus());
+      const next = await api.clockStatus();
+      setStatus(next);
+      if (!pieceTouched.current) setPieceId(next.defaultPieceId || "");
       setLoadError("");
     } catch (e) {
       if (e.status === 401) return onLogout();
@@ -189,14 +196,37 @@ export default function EmployeeApp({ employee, onLogout }) {
         if (open) body.stoppedAt = todayAtOrYesterday(lateTime, open.clockIn);
         else body.startedAt = todayAt(lateTime);
       }
+      if (!open && pieceId) body.pieceId = pieceId;
+      const clockingOut = !!open;
       const next = open ? await api.clockOut(body) : await api.clockIn(body);
       setStatus(next);
+      if (clockingOut) {
+        pieceTouched.current = false;
+        setPieceId(next.defaultPieceId || "");
+      }
       setLateMode(false);
       setLateTime("");
     } catch (e) {
       setActionError(e.message || "That didn't go through — try again");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const markOnMyWay = async (id) => {
+    if (wayLock.current) return;
+    const already = (status?.onMyWay || []).some((e) => e.pieceId === id);
+    if (already) return;
+    wayLock.current = true;
+    setWayBusy(id);
+    setWayError("");
+    try {
+      setStatus(await api.onMyWay({ pieceId: id }));
+    } catch (e) {
+      setWayError(e.message || "That didn't go through — try again");
+    } finally {
+      wayLock.current = false;
+      setWayBusy("");
     }
   };
 
@@ -212,7 +242,7 @@ export default function EmployeeApp({ employee, onLogout }) {
 
   return (
     <div style={{ minHeight: "100vh", background: C.bg, fontFamily: FONT_BODY }}>
-      <style>{`* { box-sizing: border-box; } input, button, textarea { font-family: inherit; }`}</style>
+      <style>{`* { box-sizing: border-box; } input, button, textarea, select { font-family: inherit; } button:disabled { opacity: 1; }`}</style>
       <div style={headerBar}>
         <img src="/logo-mark.png" alt="" style={{ width: 32, height: 32, borderRadius: 6 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -228,6 +258,20 @@ export default function EmployeeApp({ employee, onLogout }) {
         {loadError && <div style={{ ...card, color: C.rust }}>{loadError}</div>}
         {!status && !loadError && <div style={{ color: C.muted, textAlign: "center", padding: 30 }}>Loading…</div>}
 
+        {status?.crew?.kind === "inhouse" &&
+          (status.visits || [])
+            .filter((v) => v.today)
+            .map((visit) => (
+              <JobCard
+                key={visit.pieceId}
+                visit={visit}
+                event={(status.onMyWay || []).find((e) => e.pieceId === visit.pieceId) || null}
+                busy={wayBusy === visit.pieceId}
+                onTap={() => markOnMyWay(visit.pieceId)}
+              />
+            ))}
+        {wayError && status?.crew?.kind === "inhouse" && <div style={{ ...errorText, marginTop: -6 }}>{wayError}</div>}
+
         {status && (
           <div style={{ ...card, textAlign: "center", padding: "22px 16px" }}>
             <div style={{ ...sectionLabel, marginBottom: 6 }}>{open ? "On the clock" : "Off the clock"}</div>
@@ -237,10 +281,40 @@ export default function EmployeeApp({ employee, onLogout }) {
                   {fmtDuration(now - new Date(open.clockIn))}
                 </div>
                 <div style={{ color: C.muted, fontSize: 14, marginTop: 2 }}>since {fmtTime(open.clockIn)}</div>
+                {open.job?.name && (
+                  <div style={{ color: C.ink, fontWeight: 700, fontSize: 15, marginTop: 8 }}>
+                    {open.job.name}
+                    {open.job.label ? ` · ${open.job.label}` : ""}
+                  </div>
+                )}
               </>
             ) : (
               <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 22, color: C.ink, margin: "6px 0" }}>
                 {new Date(now).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+              </div>
+            )}
+
+            {!open && (status.visits || []).length > 0 && (
+              <div style={{ textAlign: "left", marginTop: 14 }}>
+                <label style={label} htmlFor="clock-job">
+                  Which job are you clocking in to?
+                </label>
+                <select
+                  id="clock-job"
+                  value={pieceId}
+                  onChange={(e) => {
+                    pieceTouched.current = true;
+                    setPieceId(e.target.value);
+                  }}
+                  style={{ ...input, minHeight: 48 }}
+                >
+                  <option value="">No specific job</option>
+                  {status.visits.map((v) => (
+                    <option key={v.pieceId} value={v.pieceId}>
+                      {visitChoice(v)}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
@@ -330,6 +404,96 @@ export default function EmployeeApp({ employee, onLogout }) {
           }}
         />
       )}
+    </div>
+  );
+}
+
+function mapsHref(address) {
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+}
+
+function visitChoice(v) {
+  const when = v.today ? "today" : v.start ? fmtDateKey(v.start) : "";
+  return [v.name, v.label, when].filter(Boolean).join(" · ");
+}
+
+function fmtDateKey(key) {
+  const [y, m, d] = String(key).split("-").map(Number);
+  if (!y || !m || !d) return key;
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+const wayButton = {
+  flex: "1 1 168px",
+  minHeight: 64,
+  padding: "16px 18px",
+  border: "none",
+  borderRadius: 14,
+  background: C.accent,
+  color: "#fff",
+  fontFamily: FONT_DISPLAY,
+  fontWeight: 800,
+  fontSize: 20,
+  cursor: "pointer",
+  touchAction: "manipulation",
+};
+
+// Today's job for an in-house crew. The On my way button sits with the
+// address, not inside the time clock.
+function JobCard({ visit, event, busy, onTap }) {
+  const confirmed = !!event;
+  return (
+    <div style={card}>
+      <div style={sectionLabel}>Today's job</div>
+      <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 800, fontSize: 22, color: C.ink, marginTop: 4 }}>{visit.name}</div>
+      {visit.label && <div style={{ color: C.muted, fontSize: 14, marginTop: 2 }}>{visit.label}</div>}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginTop: 12 }}>
+        {visit.address ? (
+          <a
+            href={mapsHref(visit.address)}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              flex: "1 1 160px",
+              minWidth: 0,
+              minHeight: 64,
+              display: "flex",
+              alignItems: "center",
+              fontSize: 16,
+              fontWeight: 700,
+              color: C.accent,
+              textDecoration: "none",
+              lineHeight: 1.35,
+            }}
+          >
+            {visit.address}
+          </a>
+        ) : (
+          <div style={{ flex: "1 1 160px", minHeight: 64, display: "flex", alignItems: "center", color: C.muted, fontSize: 16 }}>
+            No address on file
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={confirmed ? undefined : onTap}
+          disabled={confirmed || busy}
+          aria-disabled={confirmed || busy}
+          style={{
+            ...wayButton,
+            ...(confirmed
+              ? { flex: "1 1 100%", background: "#E7F5EC", color: "#1F6B45", cursor: "default" }
+              : null),
+            opacity: busy ? 0.7 : 1,
+          }}
+        >
+          {confirmed ? `On my way · ${fmtTime(event.at)}` : busy ? "Sending…" : "On my way"}
+        </button>
+      </div>
     </div>
   );
 }

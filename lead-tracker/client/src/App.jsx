@@ -1970,6 +1970,17 @@ function App() {
     }
   };
 
+  const saveVisitNotes = async (leadId, pieceId, patch) => {
+    const visit = await api.saveVisitNotes(pieceId, patch);
+    leadsVersionRef.current++;
+    setLeads((prev) =>
+      prev.map((l) =>
+        l.id === leadId ? { ...l, pieces: (l.pieces || []).map((p) => (p.id === pieceId ? { ...p, ...visit } : p)) } : l
+      )
+    );
+    setError("");
+  };
+
   // estimate basics (owner-only) — merged optimistically like job details
   const saveEstimateBasics = async (id, patch) => {
     leadsVersionRef.current++;
@@ -3067,6 +3078,7 @@ function App() {
           onEditField={editField}
           onEditStartDate={editStartDate}
           onSaveJobDetails={saveJobDetails}
+          onSaveVisitNotes={saveVisitNotes}
           onSaveEstimateBasics={saveEstimateBasics}
           onStartEstimate={startEstimate}
           onSaveTradeAnswers={saveTradeAnswers}
@@ -9227,6 +9239,103 @@ function TradeQuestionsSection({ lead, onSave, onDraft }) {
   );
 }
 
+function VisitTimeFields({ piece, canEdit, onSave }) {
+  const [hours, setHours] = useState(piece.estimatedHours == null ? "" : String(piece.estimatedHours));
+  const [pickup, setPickup] = useState(!!piece.materialsPickupEnRoute);
+  const [where, setWhere] = useState(piece.materialsPickupLocation || "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    setHours(piece.estimatedHours == null ? "" : String(piece.estimatedHours));
+    setPickup(!!piece.materialsPickupEnRoute);
+    setWhere(piece.materialsPickupLocation || "");
+  }, [piece.id, piece.estimatedHours, piece.materialsPickupEnRoute, piece.materialsPickupLocation]);
+
+  const savedHours = piece.estimatedHours == null ? null : Number(piece.estimatedHours);
+  const draftHours = hours.trim() === "" ? null : Number(hours);
+  const dirty =
+    draftHours !== savedHours || pickup !== !!piece.materialsPickupEnRoute || where.trim() !== (piece.materialsPickupLocation || "");
+  const hoursOk = draftHours === null || (Number.isFinite(draftHours) && draftHours > 0 && draftHours <= 200);
+
+  const save = async () => {
+    if (!hoursOk || busy) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await onSave(piece.id, {
+        estimatedHours: draftHours,
+        materialsPickupEnRoute: pickup,
+        materialsPickupLocation: where.trim(),
+      });
+    } catch (e) {
+      setErr(e.message || "Couldn't save that");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const title = [piece.label || "Visit", piece.crewName].filter(Boolean).join(" · ");
+  const field = {
+    width: "100%",
+    boxSizing: "border-box",
+    padding: "12px",
+    borderRadius: 8,
+    border: `1px solid ${COLORS.border}`,
+    fontFamily: FONT_BODY,
+    fontSize: 16,
+    color: COLORS.ink,
+  };
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div style={{ fontFamily: FONT_BODY, fontWeight: 700, fontSize: 14, color: COLORS.ink }}>{title}</div>
+      {canEdit ? (
+        <>
+          <label style={{ display: "block", marginTop: 8, fontFamily: FONT_BODY, fontSize: 13, color: COLORS.muted }}>
+            How many hours
+            <input
+              value={hours}
+              onChange={(e) => setHours(e.target.value)}
+              inputMode="decimal"
+              placeholder="1"
+              style={{ ...field, marginTop: 4 }}
+            />
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, minHeight: 44, fontFamily: FONT_BODY, fontSize: 15, color: COLORS.ink }}>
+            <input type="checkbox" checked={pickup} onChange={(e) => setPickup(e.target.checked)} style={{ width: 22, height: 22 }} />
+            Materials pickup on the way
+          </label>
+          {pickup && (
+            <input
+              value={where}
+              onChange={(e) => setWhere(e.target.value)}
+              placeholder="Where — e.g. ABC Supply in Syracuse"
+              style={{ ...field, marginTop: 6 }}
+            />
+          )}
+          {dirty && (
+            <button type="button" onClick={save} disabled={busy || !hoursOk} style={{ ...addBtn, marginTop: 10, opacity: busy || !hoursOk ? 0.6 : 1 }}>
+              {busy ? "Saving…" : "Save"}
+            </button>
+          )}
+          {!hoursOk && <div style={{ color: COLORS.rust, fontFamily: FONT_BODY, fontSize: 13, marginTop: 6 }}>Use a number like 1 or 1.5.</div>}
+          {err && <div style={{ color: COLORS.rust, fontFamily: FONT_BODY, fontSize: 13, marginTop: 6 }}>{err}</div>}
+        </>
+      ) : (
+        <div style={{ fontFamily: FONT_BODY, fontSize: 14.5, color: COLORS.ink, marginTop: 4, lineHeight: 1.45 }}>
+          {piece.estimatedHours != null ? `${piece.estimatedHours} hr${piece.estimatedHours === 1 ? "" : "s"}` : "Hours not set"}
+          {piece.materialsPickupEnRoute
+            ? ` · Pickup on the way${piece.materialsPickupLocation ? `: ${piece.materialsPickupLocation}` : ""}`
+            : ""}
+        </div>
+      )}
+      <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: COLORS.muted, marginTop: 6 }}>
+        {piece.customerNotifiedAt ? `Customer told ${fmtDateTime(piece.customerNotifiedAt)}` : "Customer hasn't been told yet"}
+      </div>
+    </div>
+  );
+}
+
 function ProfileSection({ title, children, right }) {
   return (
     <div style={{ marginTop: 20, paddingTop: 16, borderTop: `1px solid ${COLORS.border}` }}>
@@ -9384,6 +9493,7 @@ function LeadProfileModal({
   onEditField,
   onEditStartDate,
   onSaveJobDetails,
+  onSaveVisitNotes,
   onSaveEstimateBasics,
   onStartEstimate,
   onSaveTradeAnswers,
@@ -9741,6 +9851,25 @@ function LeadProfileModal({
             </div>
           )}
         </ProfileSection>
+
+        {(["won", "scheduled", "progress", "completed"].includes(lead.stage) || (lead.pieces || []).length > 0) && (
+          <ProfileSection title="Hours and pickup">
+            {(lead.pieces || []).length === 0 ? (
+              <div style={{ fontFamily: FONT_BODY, fontSize: 14, color: "#B8B0A0" }}>
+                This shows up once the job has a crew visit.
+              </div>
+            ) : (
+              (lead.pieces || []).map((piece) => (
+                <VisitTimeFields
+                  key={piece.id}
+                  piece={piece}
+                  canEdit={editable || role === "viewer"}
+                  onSave={(pieceId, patch) => onSaveVisitNotes(lead.id, pieceId, patch)}
+                />
+              ))
+            )}
+          </ProfileSection>
+        )}
 
         {editable && (
           <ProfileSection

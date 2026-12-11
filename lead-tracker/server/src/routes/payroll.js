@@ -53,6 +53,17 @@ function periodFrom(value) {
   return isDateKey(value) ? normalizePeriodStart(value) : periodStartFor();
 }
 
+function parseCrewId(value) {
+  if (value === null || value === "") return { ok: true, value: null };
+  const id = String(value);
+  if (!db.prepare(`SELECT id FROM crews WHERE id = ?`).get(id)) return { ok: false, error: "Unknown crew" };
+  return { ok: true, value: id };
+}
+
+function listCrewChoices() {
+  return db.prepare(`SELECT id, name, kind FROM crews ORDER BY sortOrder, name COLLATE NOCASE`).all();
+}
+
 function overlaps(employeeId, startIso, endIso, exceptId = "") {
   return db
     .prepare(
@@ -115,7 +126,7 @@ router.get("/employees", (req, res) => {
       pendingRequests: pendingBy.get(e.id) || 0,
     };
   });
-  res.json({ employees, currentPeriodStart: periodStart, currentPeriodLabel: periodLabel(periodStart) });
+  res.json({ employees, crews: listCrewChoices(), currentPeriodStart: periodStart, currentPeriodLabel: periodLabel(periodStart) });
 });
 
 router.post("/employees", (req, res) => {
@@ -126,7 +137,13 @@ router.post("/employees", (req, res) => {
   if (hourlyRate === null) return res.status(400).json({ error: "Enter an hourly rate" });
   const problem = passcodeProblem(passcode);
   if (problem) return res.status(400).json({ error: problem });
-  res.status(201).json(createEmployee({ name, passcode, hourlyRate }));
+  let crewId = null;
+  if (req.body?.crewId) {
+    const parsed = parseCrewId(req.body.crewId);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    crewId = parsed.value;
+  }
+  res.status(201).json(createEmployee({ name, passcode, hourlyRate, crewId }));
 });
 
 router.patch("/employees/:id", (req, res) => {
@@ -142,16 +159,22 @@ router.patch("/employees/:id", (req, res) => {
     if (next.hourlyRate === null) return res.status(400).json({ error: "Enter an hourly rate" });
   }
   if (req.body?.active !== undefined) next.active = req.body.active ? 1 : 0;
+  if (req.body?.crewId !== undefined) {
+    const parsed = parseCrewId(req.body.crewId);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    next.crewId = parsed.value;
+  }
   if (req.body?.passcode) {
     const problem = passcodeProblem(req.body.passcode, { exceptEmployeeId: emp.id });
     if (problem) return res.status(400).json({ error: problem });
     next.passcodeHash = hashPasscode(req.body.passcode);
   }
-  db.prepare(`UPDATE employees SET name = ?, hourlyRate = ?, active = ?, passcodeHash = ? WHERE id = ?`).run(
+  db.prepare(`UPDATE employees SET name = ?, hourlyRate = ?, active = ?, passcodeHash = ?, crewId = ? WHERE id = ?`).run(
     next.name,
     next.hourlyRate,
     next.active,
     next.passcodeHash,
+    next.crewId || null,
     emp.id
   );
   res.json(publicEmployee(next));

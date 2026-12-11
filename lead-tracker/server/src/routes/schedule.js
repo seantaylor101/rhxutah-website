@@ -20,6 +20,7 @@ import {
   replacePieceParts,
 } from "../scheduleService.js";
 import { isDateKey, workLabel } from "../../../shared/schedule.js";
+import { dispatchVisitFields, saveVisitNotes, setCustomerNotified } from "../visitNotes.js";
 
 // The Schedule screen: every crew's line, the next couple of weeks day by
 // day, and the short "Needs you" list. Each entry in a line is one crew
@@ -79,6 +80,9 @@ function buildSnapshot(role, { persist = true } = {}) {
           label: workLabel(part.types),
           crewId: part.crewId,
         })),
+        // Notes, hours, pickup, and "customer told" are for the read-only
+        // snapshot only. GET /api/schedule stays the response it already was.
+        ...(persist ? {} : dispatchVisitFields(l, piece)),
       };
     })
     .filter(Boolean);
@@ -261,6 +265,24 @@ router.patch("/pieces/:id", requireAuth("viewer"), (req, res) => {
     if (partsWrite) replacePieceParts(piece.id, partsWrite);
   })();
   res.json(snapshot(req.role, { persist: false }));
+});
+
+// Hours and materials pickup for one visit. Writes only those columns.
+router.patch("/pieces/:id/details", requireAuth("viewer"), (req, res) => {
+  const result = saveVisitNotes(req.params.id, req.body || {});
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  res.json(result.visit);
+});
+
+// Bot (or the office) records that the customer was told about this visit.
+// Writes customerNotifiedAt and nothing else. Omit `at` to use the current
+// time; send `at: null` to clear it.
+router.post("/pieces/:id/customer-notified", requireAuth("viewer"), (req, res) => {
+  const body = req.body || {};
+  const at = "at" in body ? body.at : undefined;
+  const result = setCustomerNotified(req.params.id, at);
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  res.json({ pieceId: result.pieceId, leadId: result.leadId, customerNotifiedAt: result.customerNotifiedAt });
 });
 
 router.post("/pieces/:id/started", requireAuth("viewer"), (req, res) => {
