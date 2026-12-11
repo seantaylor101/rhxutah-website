@@ -171,6 +171,7 @@ export const api = {
   movePiece: (id, direction) =>
     request(`/schedule/pieces/${id}/move`, { method: "POST", body: JSON.stringify({ direction }) }),
   editPiece: (id, patch) => request(`/schedule/pieces/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  saveVisitNotes: (id, patch) => request(`/schedule/pieces/${id}/details`, { method: "PATCH", body: JSON.stringify(patch) }),
   pieceStarted: (id) => request(`/schedule/pieces/${id}/started`, { method: "POST" }),
   pieceDone: (id) => request(`/schedule/pieces/${id}/done`, { method: "POST" }),
   confirmJob: (leadId) => request(`/schedule/jobs/${leadId}/confirm`, { method: "POST" }),
@@ -182,6 +183,7 @@ export const api = {
   clockStatus: () => request("/timeclock/status"),
   clockIn: (body) => request("/timeclock/clock-in", { method: "POST", body: JSON.stringify(body) }),
   clockOut: (body) => request("/timeclock/clock-out", { method: "POST", body: JSON.stringify(body) }),
+  onMyWay: (body) => request("/timeclock/on-my-way", { method: "POST", body: JSON.stringify(body) }),
   sendGps: (points) => request("/timeclock/gps", { method: "POST", body: JSON.stringify({ points }) }),
   requestMissedShift: (body) => request("/timeclock/requests", { method: "POST", body: JSON.stringify(body) }),
   cancelMissedShift: (id) => request(`/timeclock/requests/${id}`, { method: "DELETE" }),

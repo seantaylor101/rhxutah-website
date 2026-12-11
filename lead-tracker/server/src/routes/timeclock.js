@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "../db.js";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { addDays, hoursForPeriod, periodStartFor, isDateKey, normalizePeriodStart } from "../payroll.js";
+import { assignedVisit, employeeBoard, jobSummary, recordOnMyWay } from "../clockStatus.js";
 
 // Employee-only: an employee login can reach these and nothing else.
 const router = Router();
@@ -51,11 +52,39 @@ function parseTime(value) {
 
 function status(employee) {
   const periodStart = periodStartFor();
+  const open = openEntry(employee.id) || null;
+  const board = employeeBoard(employee);
+  let openJob = null;
+  if (open?.pieceId) {
+    openJob = board.visits.find((v) => v.pieceId === open.pieceId) || null;
+    if (!openJob && board.crew) openJob = jobSummary(assignedVisit(board.crew.id, open.pieceId), board.crew.id);
+    if (!openJob) {
+      openJob = { pieceId: open.pieceId, leadId: open.leadId || null, name: "", address: "", label: "", start: null, end: null };
+    }
+  }
   return {
     employee: { id: employee.id, name: employee.name },
-    open: openEntry(employee.id) || null,
+    open: open ? { ...open, job: openJob } : null,
     week: hoursForPeriod(employee.id, periodStart),
+    crew: board.crew,
+    visits: board.visits,
+    defaultPieceId: board.defaultPieceId,
+    onMyWay: board.onMyWay,
   };
+}
+
+// The visit they chose while clocking in. Omitted means the shift is not
+// tied to a job (shop time, a drive with no visit). A bad id is refused
+// before any row is written.
+function clockJob(employee, pieceId) {
+  if (pieceId === undefined || pieceId === null || pieceId === "") return { job: null };
+  if (typeof pieceId !== "string") return { error: "That job isn't on your crew's schedule" };
+  const crew = employeeBoard(employee).crew;
+  const visit = crew ? assignedVisit(crew.id, pieceId) : null;
+  if (!visit || visit.archived || visit.stage === "lost" || visit.done) {
+    return { error: "That job isn't on your crew's schedule" };
+  }
+  return { job: visit };
 }
 
 router.get("/status", (req, res) => {
@@ -80,20 +109,31 @@ router.post("/clock-in", (req, res) => {
     if (overlaps(emp.id, startedEarlier.toISOString(), nowIso)) return res.status(409).json({ error: "That start time overlaps a shift already on your timesheet" });
   }
 
+  const picked = clockJob(emp, req.body?.pieceId);
+  if (picked.error) return res.status(400).json({ error: picked.error });
+  const pieceId = picked.job?.pieceId || null;
+  const leadId = picked.job?.leadId || null;
+
   const id = randomUUID();
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO time_entries (id, employeeId, clockIn, source, status, note, createdAt) VALUES (?, ?, ?, 'app', 'approved', '', ?)`
-    ).run(id, emp.id, nowIso, nowIso);
+      `INSERT INTO time_entries (id, employeeId, clockIn, source, status, note, createdAt, pieceId, leadId) VALUES (?, ?, ?, 'app', 'approved', '', ?, ?, ?)`
+    ).run(id, emp.id, nowIso, nowIso, pieceId, leadId);
     savePoint(emp.id, id, cleanPoint(req.body?.location, "in"));
     if (startedEarlier) {
       db.prepare(
-        `INSERT INTO time_entries (id, employeeId, clockIn, clockOut, source, status, note, createdAt)
-         VALUES (?, ?, ?, ?, 'request', 'pending', ?, ?)`
-      ).run(randomUUID(), emp.id, startedEarlier.toISOString(), nowIso, String(req.body?.note || "Forgot to clock in").slice(0, 500), nowIso);
+        `INSERT INTO time_entries (id, employeeId, clockIn, clockOut, source, status, note, createdAt, pieceId, leadId)
+         VALUES (?, ?, ?, ?, 'request', 'pending', ?, ?, ?, ?)`
+      ).run(randomUUID(), emp.id, startedEarlier.toISOString(), nowIso, String(req.body?.note || "Forgot to clock in").slice(0, 500), nowIso, pieceId, leadId);
     }
   })();
   res.json(status(emp));
+});
+
+router.post("/on-my-way", (req, res) => {
+  const result = recordOnMyWay(req.employee, req.body?.pieceId);
+  if (result.error) return res.status(result.status).json({ error: result.error });
+  res.json(status(req.employee));
 });
 
 router.post("/clock-out", (req, res) => {

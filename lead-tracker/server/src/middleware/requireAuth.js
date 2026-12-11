@@ -12,10 +12,11 @@ import { isValidBotRequest, botMayUse } from "../botAuth.js";
 //
 // A valid `Authorization: Bearer <BOT_API_KEY>` header counts as the owner on
 // the job-side routes listed in botAuth.js (never "employee" routes, payroll,
-// backups, Drive or settings). The passcode cookie login is unchanged.
+// backups, Drive or settings). GET /api/clock is read-only for that key.
+// The passcode cookie login is unchanged.
 export function requireAuth(minRole = "viewer") {
   return (req, res, next) => {
-    if (minRole !== "employee" && req.headers.authorization && botMayUse(req.baseUrl) && isValidBotRequest(req.headers.authorization)) {
+    if (minRole !== "employee" && req.headers.authorization && botMayUse(req.baseUrl, req.method) && isValidBotRequest(req.headers.authorization)) {
       req.role = "owner";
       req.bot = true;
       return next();

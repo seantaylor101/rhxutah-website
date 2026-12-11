@@ -25,7 +25,14 @@ function sameText(a, b) {
 
 export function publicEmployee(row) {
   if (!row) return null;
-  return { id: row.id, name: row.name, hourlyRate: row.hourlyRate, active: !!row.active, createdAt: row.createdAt };
+  return {
+    id: row.id,
+    name: row.name,
+    hourlyRate: row.hourlyRate,
+    active: !!row.active,
+    createdAt: row.createdAt,
+    crewId: row.crewId || null,
+  };
 }
 
 export function getEmployee(id) {
@@ -63,18 +70,19 @@ export function passcodeProblem(passcode, { exceptEmployeeId } = {}) {
   return null;
 }
 
-export function createEmployee({ name, passcode, hourlyRate }) {
+export function createEmployee({ name, passcode, hourlyRate, crewId = null }) {
   const row = {
     id: randomUUID(),
     name,
     passcodeHash: hashPasscode(passcode),
     hourlyRate,
     active: 1,
+    crewId: crewId || null,
     createdAt: new Date().toISOString(),
   };
   db.prepare(
-    `INSERT INTO employees (id, name, passcodeHash, hourlyRate, active, createdAt)
-     VALUES (@id, @name, @passcodeHash, @hourlyRate, @active, @createdAt)`
+    `INSERT INTO employees (id, name, passcodeHash, hourlyRate, active, crewId, createdAt)
+     VALUES (@id, @name, @passcodeHash, @hourlyRate, @active, @crewId, @createdAt)`
   ).run(row);
   return publicEmployee(row);
 }

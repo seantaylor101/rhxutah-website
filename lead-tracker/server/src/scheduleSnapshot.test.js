@@ -119,6 +119,19 @@ test("GET /api/schedule/snapshot returns stored dates and writes nothing", async
     locked: 1,
     days: 2,
   });
+  db.prepare(`UPDATE leads SET jobDetails = ?, payees = ? WHERE id = 'ada'`).run(
+    JSON.stringify({ instructions: "Park on the street. Dog in the yard." }),
+    JSON.stringify([
+      { id: "erick", name: "Erick Funn", role: "sub", agreedAmount: 100, instructions: "Roof first, then call Sean." },
+      { id: "sean", name: "Sean", role: "pm", agreedAmount: 50, instructions: "PM note, not for the crew." },
+      { id: "quiet", name: "Quiet Sub", role: "sub", agreedAmount: 10, instructions: "  " },
+    ])
+  );
+  db.prepare(
+    `UPDATE job_pieces SET estimatedHours = 1, materialsPickupEnRoute = 1, materialsPickupLocation = 'ABC Supply, Syracuse' WHERE id = 'ada-gutters'`
+  ).run();
+  db.prepare(`UPDATE job_pieces SET customerNotifiedAt = '2026-12-10T18:00:00.000Z' WHERE id = 'ada-paint'`).run();
+
   // No stored date. The response may show a computed day; the row must stay empty.
   addPiece.run({
     id: "bea-gutters",
@@ -175,12 +188,25 @@ test("GET /api/schedule/snapshot returns stored dates and writes nothing", async
     assert.equal(gutters.start, "2026-12-28");
     assert.equal(gutters.end, "2026-12-28");
     assert.equal(gutters.locked, false);
+    assert.equal(gutters.instructions, "Park on the street. Dog in the yard.");
+    assert.deepEqual(gutters.subInstructions, [{ id: "erick", name: "Erick Funn", instructions: "Roof first, then call Sean." }]);
+    assert.equal(gutters.estimatedHours, 1);
+    assert.equal(gutters.materialsPickupEnRoute, true);
+    assert.equal(gutters.materialsPickupLocation, "ABC Supply, Syracuse");
+    assert.equal(gutters.customerNotifiedAt, null);
     const paintVisit = gutters.siblings.find((s) => s.pieceId === "ada-paint");
     assert.ok(paintVisit);
     assert.equal(paintVisit.crewId, paint);
     assert.equal(paintVisit.start, "2026-12-28");
 
     const locked = body.jobs.find((j) => j.pieceId === "ada-paint");
+    assert.equal(locked.instructions, "Park on the street. Dog in the yard.");
+    assert.equal(locked.subInstructions.length, 1);
+    assert.equal(locked.subInstructions[0].name, "Erick Funn");
+    assert.equal(locked.estimatedHours, null);
+    assert.equal(locked.materialsPickupEnRoute, false);
+    assert.equal(locked.materialsPickupLocation, "");
+    assert.equal(locked.customerNotifiedAt, "2026-12-10T18:00:00.000Z");
     assert.equal(locked.locked, true);
     assert.equal(locked.crewId, paint);
     assert.equal(locked.start, "2026-12-28");
@@ -193,6 +219,11 @@ test("GET /api/schedule/snapshot returns stored dates and writes nothing", async
     assert.equal(open.name, "Bea Ortiz");
     assert.equal(open.phone, "8015550199");
     assert.equal(open.address, "9 Oak St");
+    assert.equal(open.instructions, "");
+    assert.deepEqual(open.subInstructions, []);
+    assert.equal(open.estimatedHours, null);
+    assert.equal(open.materialsPickupEnRoute, false);
+    assert.equal(open.customerNotifiedAt, null);
     assert.match(open.start, /^\d{4}-\d{2}-\d{2}$/);
 
     const crew = body.crews.find((c) => c.id === "crew-inhouse");

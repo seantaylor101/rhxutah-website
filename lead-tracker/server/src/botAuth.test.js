@@ -30,6 +30,11 @@ test("bearerToken parsing", () => {
 });
 
 test("bot may use job-side routes only", () => {
-  for (const p of ["/api/schedule", "/api/leads", "/api/warranty", "/api/activity", "/api/auth"]) assert.equal(botMayUse(p), true, p);
+  for (const p of ["/api/schedule", "/api/leads", "/api/warranty", "/api/activity", "/api/auth", "/api/clock"]) assert.equal(botMayUse(p), true, p);
   for (const p of ["/api/payroll", "/api/backups", "/api/drive", "/api/settings", "/api/timeclock", "/api/measure", "/api/leadsX", "/api"]) assert.equal(botMayUse(p), false, p);
+  assert.equal(botMayUse("/api/clock", "GET"), true);
+  assert.equal(botMayUse("/api/clock", "POST"), false);
+  assert.equal(botMayUse("/api/clock", "PUT"), false);
+  assert.equal(botMayUse("/api/clock", "DELETE"), false);
+  assert.equal(botMayUse("/api/schedule", "POST"), true);
 });

@@ -495,6 +495,10 @@ export function pieceSummaries(leadId) {
       locked: p.locked,
       started: !!p.startedAt,
       done: !!p.doneAt,
+      estimatedHours: p.estimatedHours == null ? null : Number(p.estimatedHours),
+      materialsPickupEnRoute: !!p.materialsPickupEnRoute,
+      materialsPickupLocation: p.materialsPickupLocation || "",
+      customerNotifiedAt: p.customerNotifiedAt || null,
       parts: (p.parts || []).map((part) => ({
         id: part.id,
         types: part.types,
