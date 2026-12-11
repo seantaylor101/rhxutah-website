@@ -8493,20 +8493,25 @@ function LeadTicket({
           </div>
         )}
 
-        {/* a combo job's crew visits (siding by the sub, then gutters by the
-            in-house crew…), each with its own date — see the Schedule screen */}
-        {(lead.pieces || []).length > 1 && ["won", "scheduled", "progress"].includes(lead.stage) && (
+        {/* a combo job's crew visits, and a visit split across crews by trade */}
+        {["won", "scheduled", "progress"].includes(lead.stage) &&
+          ((lead.pieces || []).length > 1 || (lead.pieces || []).some((p) => (p.parts || []).length > 0)) && (
           <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 2 }}>
-            {lead.pieces.map((p) => (
-              <div key={p.id} style={{ fontFamily: FONT_UTIL, fontSize: 12.5, color: p.done ? COLORS.muted : "#4A463D" }}>
-                <span style={{ fontWeight: 700 }}>{p.label}</span> · {p.crewName}
-                {" · "}
-                {p.done ? "✓ done" : p.started ? "on site" : p.startDate ? fmtDate(p.startDate) : "—"}
-                {!p.done && !p.started && p.startDate && (
-                  <span style={{ color: p.locked ? COLORS.scheduled : COLORS.muted, fontWeight: 700 }}>{p.locked ? " · locked" : " · auto"}</span>
-                )}
-              </div>
-            ))}
+            {(lead.pieces || []).flatMap((p) => {
+              const rows = (p.parts || []).length
+                ? p.parts.map((part) => ({ key: part.id, label: part.label, crewName: part.crewName }))
+                : [{ key: p.id, label: p.label, crewName: p.crewName }];
+              return rows.map((row) => (
+                <div key={row.key} style={{ fontFamily: FONT_UTIL, fontSize: 12.5, color: p.done ? COLORS.muted : "#4A463D" }}>
+                  <span style={{ fontWeight: 700 }}>{row.label}</span> · {row.crewName}
+                  {" · "}
+                  {p.done ? "✓ done" : p.started ? "on site" : p.startDate ? fmtDate(p.startDate) : "—"}
+                  {!p.done && !p.started && p.startDate && (
+                    <span style={{ color: p.locked ? COLORS.scheduled : COLORS.muted, fontWeight: 700 }}>{p.locked ? " · locked" : " · auto"}</span>
+                  )}
+                </div>
+              ));
+            })}
           </div>
         )}
 

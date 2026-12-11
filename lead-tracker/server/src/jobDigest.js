@@ -41,25 +41,54 @@ function writeSetting(key, value) {
 // just the job's first day. Each row is the job plus `visit` ("Gutters —
 // My Crew") for the digest line.
 function jobsStartingOn(dateKey) {
-  return db
+  const rows = db
     .prepare(
-      `SELECT leads.*, job_pieces.types AS pieceTypes, crews.name AS crewName
+      `SELECT leads.*, job_pieces.id AS pieceId, job_pieces.types AS pieceTypes, crews.name AS crewName
        FROM job_pieces
        JOIN leads ON leads.id = job_pieces.leadId
        LEFT JOIN crews ON crews.id = job_pieces.crewId
        WHERE leads.stage IN ('won', 'scheduled', 'progress') AND leads.archived = 0
          AND job_pieces.startedAt IS NULL AND job_pieces.doneAt IS NULL AND job_pieces.startDate = ?`
     )
-    .all(dateKey)
-    .map((row) => {
-      let types = [];
-      try {
-        types = JSON.parse(row.pieceTypes || "[]");
-      } catch {
-        types = [];
-      }
-      return { ...row, visit: `${workLabel(types)}${row.crewName ? ` — ${row.crewName}` : ""}` };
-    });
+    .all(dateKey);
+  const ids = rows.map((r) => r.pieceId);
+  const partsByPiece = {};
+  if (ids.length) {
+    const partRows = db
+      .prepare(
+        `SELECT piece_parts.pieceId AS pieceId, piece_parts.types AS types, crews.name AS crewName
+         FROM piece_parts
+         LEFT JOIN crews ON crews.id = piece_parts.crewId
+         WHERE piece_parts.pieceId IN (${ids.map(() => "?").join(",")})
+         ORDER BY piece_parts.sortOrder, piece_parts.createdAt`
+      )
+      .all(...ids);
+    for (const part of partRows) (partsByPiece[part.pieceId] ||= []).push(part);
+  }
+  return rows.map((row) => {
+    const split = partsByPiece[row.pieceId] || [];
+    if (split.length) {
+      const visit = split
+        .map((part) => {
+          let types = [];
+          try {
+            types = JSON.parse(part.types || "[]");
+          } catch {
+            types = [];
+          }
+          return `${workLabel(types)}${part.crewName ? ` — ${part.crewName}` : ""}`;
+        })
+        .join("; ");
+      return { ...row, visit };
+    }
+    let types = [];
+    try {
+      types = JSON.parse(row.pieceTypes || "[]");
+    } catch {
+      types = [];
+    }
+    return { ...row, visit: `${workLabel(types)}${row.crewName ? ` — ${row.crewName}` : ""}` };
+  });
 }
 
 function jobsInProgress() {

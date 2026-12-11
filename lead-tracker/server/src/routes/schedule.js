@@ -6,6 +6,7 @@ import { sendDueReportReminders } from "../reportReminders.js";
 import { logMove } from "../activityLog.js";
 import {
   rescheduleAll,
+  presentSchedule,
   buildNeeds,
   listCrews,
   cleanCrewInput,
@@ -15,6 +16,8 @@ import {
   getPiece,
   markPieceStarted,
   markPieceDone,
+  cleanPieceParts,
+  replacePieceParts,
 } from "../scheduleService.js";
 import { isDateKey, workLabel } from "../../../shared/schedule.js";
 
@@ -27,9 +30,9 @@ const router = Router();
 
 // If the scheduler itself trips on something, still send the crews so the
 // screen loads and crews can be set up; the error shows at the top.
-function snapshot(role = "owner") {
+function snapshot(role = "owner", opts = {}) {
   try {
-    return buildSnapshot(role);
+    return buildSnapshot(role, opts);
   } catch (err) {
     console.error("schedule snapshot failed:", err);
     return {
@@ -43,15 +46,16 @@ function snapshot(role = "owner") {
   }
 }
 
-function buildSnapshot(role) {
-  const s = rescheduleAll();
+function buildSnapshot(role, { persist = true } = {}) {
+  const s = persist ? rescheduleAll() : presentSchedule();
   const leadById = Object.fromEntries(s.leads.map((l) => [l.id, l]));
   const pieceById = Object.fromEntries(s.pieces.map((p) => [p.id, p]));
   const jobs = Object.values(s.slots)
-    .filter((slot) => leadById[slot.leadId])
+    .filter((slot) => leadById[slot.leadId] && !slot.summaryOnly)
     .map((slot) => {
       const l = leadById[slot.leadId];
       const piece = pieceById[slot.pieceId];
+      if (!piece) return null;
       const siblings = s.pieces
         .filter((p) => p.leadId === l.id && p.id !== slot.pieceId)
         .map((p) => ({ pieceId: p.id, crewId: p.crewId, label: workLabel(p.types), start: s.slots[p.id]?.start || p.startDate, end: s.slots[p.id]?.end || p.endDate, done: !!p.doneAt, started: !!p.startedAt }));
@@ -66,8 +70,18 @@ function buildSnapshot(role) {
         daysSetByHand: piece.days != null,
         queuePos: piece.queuePos,
         siblings,
+        partId: slot.partId || null,
+        visitTypes: piece.types,
+        visitCrewId: piece.crewId,
+        parts: (piece.parts || []).map((part) => ({
+          id: part.id,
+          types: part.types,
+          label: workLabel(part.types),
+          crewId: part.crewId,
+        })),
       };
-    });
+    })
+    .filter(Boolean);
   return {
     today: s.today,
     earliest: s.earliest,
@@ -177,20 +191,27 @@ router.post("/pieces/:id/move", requireAuth("viewer"), (req, res) => {
   res.json(snapshot(req.role));
 });
 
-// { crewId?, locked?, startDate?, days? } for one visit
-//   crewId:    hand it to another crew (keeps its place in line)
-//   locked:    true pins the date it has now; false lets it flow again
+// { crewId?, locked?, startDate?, days?, parts? } for one visit.
+// Saves this visit only. It does not rerun the scheduler, so other jobs'
+// dates stay where they are. A later schedule load still places unlocked
+// work; a locked visit keeps its date, and a crew picked here stays.
+//   crewId:    hand the whole visit to another crew (keeps its place in line)
+//   locked:    true pins the date it already has; false lets it flow again
+//              the next time the schedule is laid out
 //   startDate: a hand-picked date (locks it)
 //   days:      work days this visit takes (empty = back to the estimate)
+//   parts:     split the visit by trade. Each item is { crewId, types } or
+//              { crewId, trade }. [] clears the split. Omitted leaves parts alone.
 router.patch("/pieces/:id", requireAuth("viewer"), (req, res) => {
   const found = pieceOr404(req.params.id, res);
   if (!found) return;
   const { piece } = found;
   const body = req.body || {};
   const patch = {};
+  const crews = listCrews();
 
   if ("crewId" in body) {
-    if (!listCrews().some((c) => c.id === body.crewId)) return res.status(400).json({ error: "Unknown crew" });
+    if (!crews.some((c) => c.id === body.crewId)) return res.status(400).json({ error: "Unknown crew" });
     patch.crewId = body.crewId;
     patch.crewLocked = 1;
   }
@@ -208,18 +229,30 @@ router.patch("/pieces/:id", requireAuth("viewer"), (req, res) => {
     patch.locked = 1;
   }
   if (body.locked === true && !patch.startDate) {
-    const slot = rescheduleAll().slots[piece.id];
-    if (!slot) return res.status(400).json({ error: "No date to lock yet" });
-    patch.startDate = slot.start;
+    if (!isDateKey(piece.startDate)) return res.status(400).json({ error: "No date to lock yet" });
+    patch.startDate = piece.startDate;
     patch.locked = 1;
   } else if (body.locked === false) {
     patch.locked = 0;
   }
 
+  let partsWrite = null;
+  if ("parts" in body) {
+    const cleaned = cleanPieceParts(body.parts, crews);
+    if (!cleaned.ok) return res.status(400).json({ error: cleaned.error });
+    partsWrite = cleaned.value;
+    if (partsWrite.length) patch.crewLocked = 1;
+  }
+
   const fields = Object.keys(patch);
-  if (!fields.length) return res.status(400).json({ error: "Nothing to change" });
-  db.prepare(`UPDATE job_pieces SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({ ...patch, id: piece.id });
-  res.json(snapshot(req.role));
+  if (!fields.length && !partsWrite) return res.status(400).json({ error: "Nothing to change" });
+  db.transaction(() => {
+    if (fields.length) {
+      db.prepare(`UPDATE job_pieces SET ${fields.map((f) => `${f} = @${f}`).join(", ")} WHERE id = @id`).run({ ...patch, id: piece.id });
+    }
+    if (partsWrite) replacePieceParts(piece.id, partsWrite);
+  })();
+  res.json(snapshot(req.role, { persist: false }));
 });
 
 router.post("/pieces/:id/started", requireAuth("viewer"), (req, res) => {

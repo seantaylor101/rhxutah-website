@@ -280,7 +280,7 @@ immediate cutoff, also rotate `SESSION_SECRET`, which invalidates every existing
 | PATCH  | /api/schedule/crews/:id | owner | edit any of those fields (leave a field out to keep it; send `""` to clear phone/email) |
 | DELETE | /api/schedule/crews/:id | owner | remove a crew (its jobs are re-assigned automatically) |
 | POST   | /api/schedule/crews/:id/off-days | viewer | rain day / day off / sub booked elsewhere: `{ date, off }` |
-| PATCH  | /api/schedule/pieces/:id | viewer | change one crew visit: `crewId`, `startDate`, `days`, `locked` |
+| PATCH  | /api/schedule/pieces/:id | viewer | change one crew visit: `crewId`, `startDate`, `days`, `locked`, and optional `parts` (split the visit by trade). Saves that visit only — it does not rerun the scheduler or move any other job's dates |
 | POST   | /api/schedule/pieces/:id/move | viewer | move a visit `up`, `down` or to the `front` of its crew's line |
 | POST   | /api/schedule/pieces/:id/started | viewer | mark a crew visit started |
 | POST   | /api/schedule/pieces/:id/done | viewer | mark a crew visit done |
@@ -312,6 +312,11 @@ curl -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule
 # mark a crew visit started, then done
 curl -X POST -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule/pieces/<pieceId>/started
 curl -X POST -H "Authorization: Bearer $BOT_API_KEY" https://<your-app>/api/schedule/pieces/<pieceId>/done
+
+# split one visit across a roofing sub and a siding sub (does not move other jobs)
+curl -X PATCH -H "Authorization: Bearer $BOT_API_KEY" -H "Content-Type: application/json" \
+  -d '{"parts":[{"trade":"roof","crewId":"<erick-crew-id>"},{"types":["sidingFull","soffitFascia"],"crewId":"<fredy-crew-id>"}]}' \
+  https://<your-app>/api/schedule/pieces/<pieceId>
 ```
 
 Crews (and subs) carry an optional `phone` and `email`, edited under **Schedule → Crews & subs**.
@@ -334,8 +339,20 @@ Every won job lines up automatically; nobody has to schedule it. Logic lives in
   → lighting; drains wait on nothing. A crew's work is one visit unless another crew has to go in
   between. Each visit waits in its own crew's line, and can't start until the visits before it
   finish. Started / Done is per visit; the job moves to In Progress on its first start and to
-  Completed when its last visit is done. Visits a person touched (date, crew, day count, started)
-  are kept; the rest are regrouped on every reschedule, so editing the job or adding a sub re-sorts.
+  Completed when its last visit is done. Visits a person touched (date, crew, day count, started,
+  or split by trade) are kept; the rest are regrouped on every reschedule, so editing the job or
+  adding a sub re-sorts. A locked visit keeps its crew.
+- **One visit, several crews** (`piece_parts` table): optional rows on a visit, one trade (or a
+  few trades) per crew or sub. No rows means the visit stays on its single `crewId`, exactly as
+  before. With rows, each part occupies only that crew's lane on the visit's dates, and conflict
+  checks are per lane — a roofing sub on the same days as an in-house gutter job is not an overlap.
+  Set them from the visit's **Split by trade** control, or `PATCH /api/schedule/pieces/:id` with
+  `parts: [{ "trade": "roof", "crewId": "…" }, { "types": ["sidingFull", "soffitFascia"], "crewId": "…" }]`.
+  Send `parts: []` to clear the split. Leaving `parts` out does not change them. The same PATCH
+  does not lay the schedule out again, so a date or crew you set stays, and nobody else's dates move.
+  The schedule response includes `parts` on each job (`id`, `types`, `label`, `crewId`) and, when
+  a visit is split, one bar per crew. Trade keys are the ones in `shared/schedule.js` (`roof`,
+  `gutters`, `sidingFull`, `soffitFascia`, `paint`, …).
 - **Who gets a job:** an in-house crew that lists the trade → a sub that lists it → an in-house
   crew with no trades picked (the catch-all). Ties go to whoever's free soonest. Adding or editing a
   crew re-picks for jobs the system placed itself; a crew picked by hand (`crewLocked`) stays.

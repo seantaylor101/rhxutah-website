@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { api } from "../api.js";
-import { JOB_TYPES, addDays, dayOfWeek, holidayName } from "../../../shared/schedule.js";
+import { JOB_TYPES, addDays, dayOfWeek, holidayName, workLabel } from "../../../shared/schedule.js";
 
 // The Schedule screen: who's next in line for each crew, laid out so the
 // answer to "what's happening and what do I need to do" is visible at a
@@ -415,6 +415,113 @@ function ComboLine({ job, data }) {
   );
 }
 
+function partRowsFrom(parts) {
+  return (parts || []).map((p) => ({
+    id: p.id,
+    trade: (p.types || []).length === 1 ? p.types[0] : "",
+    types: p.types || [],
+    crewId: p.crewId || "",
+  }));
+}
+
+// Assign each trade on this visit to its own crew or sub. Saving sends
+// `parts` and does not ask the scheduler to move anyone.
+function SplitEditor({ job, crews, act }) {
+  const partsKey = (job.parts || []).map((p) => `${p.id}:${p.crewId}:${(p.types || []).join("+")}`).join("|");
+  const [editing, setEditing] = useState((job.parts || []).length > 0);
+  const [rows, setRows] = useState(() => partRowsFrom(job.parts));
+  useEffect(() => {
+    setRows(partRowsFrom(job.parts));
+    setEditing((job.parts || []).length > 0);
+    // partsKey is the contents; job.parts is read from this render when it changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partsKey]);
+
+  const seed = () => {
+    const types = (job.visitTypes || job.types || []).filter((t) => t && t !== "other");
+    const crewId = job.visitCrewId || job.crewId;
+    setRows(types.length ? types.map((t) => ({ id: null, trade: t, types: [t], crewId })) : [{ id: null, trade: "", types: [], crewId }]);
+    setEditing(true);
+  };
+
+  const save = () => {
+    const parts = rows.map((r) => ({
+      id: r.id || undefined,
+      types: r.types.length > 1 ? r.types : [r.trade],
+      crewId: r.crewId,
+    }));
+    if (parts.some((p) => !p.types[0] || !p.crewId)) return;
+    act(() => api.editPiece(job.pieceId, { parts }));
+  };
+
+  if (!editing) {
+    return (
+      <div>
+        <button type="button" style={linkBtn} onClick={seed}>
+          Split by trade
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={fieldLabel}>Trades on this visit</div>
+      {rows.map((row, i) => (
+        <div key={row.id || i} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {row.types.length > 1 ? (
+            <span style={{ ...input, display: "inline-flex", alignItems: "center" }}>{workLabel(row.types)}</span>
+          ) : (
+            <select
+              aria-label="Trade"
+              value={row.trade}
+              onChange={(e) => setRows((list) => list.map((r, j) => (j === i ? { ...r, trade: e.target.value, types: e.target.value ? [e.target.value] : [] } : r)))}
+              style={input}
+            >
+              <option value="">Trade</option>
+              {JOB_TYPES.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            aria-label="Crew or sub"
+            value={row.crewId}
+            onChange={(e) => setRows((list) => list.map((r, j) => (j === i ? { ...r, crewId: e.target.value } : r)))}
+            style={input}
+          >
+            <option value="">Crew or sub</option>
+            {crews.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+                {c.kind === "sub" ? " · sub" : ""}
+              </option>
+            ))}
+          </select>
+          <Btn small tone="quiet" onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>
+            Remove
+          </Btn>
+        </div>
+      ))}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        <Btn small onClick={() => setRows((list) => [...list, { id: null, trade: "", types: [], crewId: job.visitCrewId || job.crewId || "" }])}>
+          Add a trade
+        </Btn>
+        <Btn small tone="primary" disabled={!rows.length || rows.some((r) => !(r.types.length > 1 || r.trade) || !r.crewId)} onClick={save}>
+          Save trades
+        </Btn>
+        {(job.parts || []).length > 0 && (
+          <Btn small tone="quiet" onClick={() => act(() => api.editPiece(job.pieceId, { parts: [] }))}>
+            Use one crew
+          </Btn>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMoveUp, canMoveDown }) {
   const [dateDraft, setDateDraft] = useState(job.start);
   const [daysDraft, setDaysDraft] = useState(String(job.days));
@@ -429,7 +536,9 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
 
   const onSite = job.started;
   const inLine = !onSite;
-  const movable = inLine && !job.locked;
+  const split = (job.parts || []).length > 0;
+  const canConfirm = inLine && !job.locked;
+  const canReorder = canConfirm && !split;
   const startsBy = job.start <= data.today;
   const waitsOn = onSite ? [] : (job.siblings || []).filter((s) => (job.preds || []).includes(s.pieceId) && !s.done);
 
@@ -447,6 +556,7 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
           </div>
           <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: C.muted, marginTop: 1 }}>
             {job.label} · {job.days} day{job.days === 1 ? "" : "s"}
+            {(job.parts || []).length > 1 ? ` · ${(job.parts || []).length} trades` : ""}
             {waitsOn.length > 0 && ` · after ${waitsOn.map((s) => s.label.toLowerCase()).join(" & ")}`}
           </div>
         </div>
@@ -456,6 +566,7 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
       {open && (
         <div style={{ padding: "0 0 16px 90px", display: "flex", flexDirection: "column", gap: 12 }}>
           <ComboLine job={job} data={data} />
+          <SplitEditor job={job} crews={crews} act={act} />
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {inLine && startsBy && (
               <Btn small tone="primary" onClick={() => act(() => api.pieceStarted(job.pieceId))}>
@@ -464,10 +575,10 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
             )}
             {onSite && (
               <Btn small tone="primary" onClick={() => act(() => api.pieceDone(job.pieceId))}>
-                {crew.name} is done
+                {split ? "This visit is done" : `${crew.name} is done`}
               </Btn>
             )}
-            {movable && (
+            {canConfirm && (
               <Btn small tone="primary" onClick={() => act(() => api.confirmJob(job.leadId))}>
                 Customer confirmed
               </Btn>
@@ -479,7 +590,7 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
             )}
           </div>
 
-          {movable && (
+          {canReorder && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <Btn small disabled={!canMoveUp} onClick={() => act(() => api.movePiece(job.pieceId, "up"))}>
                 Sooner
@@ -501,7 +612,7 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
 
           {more && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {movable && canMoveUp && (
+              {canReorder && canMoveUp && (
                 <div>
                   <Btn small onClick={() => act(() => api.movePiece(job.pieceId, "front"))}>
                     Move to next up
@@ -533,19 +644,22 @@ function JobRow({ job, crew, crews, data, act, onOpenLead, open, onToggle, canMo
                   )}
                 </span>
               </label>
-              {crews.length > 1 && (
+              {crews.length > 1 && !split && (
                 <label style={fieldLabel}>
                   Crew
                   <span style={{ display: "flex", marginTop: 4 }}>
                     <select value={crew.id} onChange={(e) => act(() => api.editPiece(job.pieceId, { crewId: e.target.value }))} style={input}>
                       {crews.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.name}
+                          {c.name}{c.kind === "sub" ? " · sub" : ""}
                         </option>
                       ))}
                     </select>
                   </span>
                 </label>
+              )}
+              {split && (
+                <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: C.muted }}>Crews are set per trade above.</div>
               )}
               {inLine && job.locked && (
                 <div>
@@ -597,7 +711,7 @@ function CrewLane({ crew, data, act, onOpenLead }) {
           const i = movable.indexOf(job.pieceId);
           return (
             <JobRow
-              key={job.pieceId}
+              key={job.partId || job.pieceId}
               job={job}
               crew={crew}
               crews={data.crews}
