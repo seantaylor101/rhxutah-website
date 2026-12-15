@@ -78,7 +78,9 @@ test("customer-notified and visit notes write only their own columns", async () 
     assert.equal(notedBody.pieceId, "syr-gutters");
     assert.equal(notedBody.leadId, "syr");
     assert.equal(notedBody.customerNotifiedAt, "2026-12-11T15:30:00.000Z");
-    assert.deepEqual(writes, ["UPDATE job_pieces SET customerNotifiedAt = ? WHERE id = ?"]);
+    assert.deepEqual(writes, ["UPDATE job_pieces SET customerNotifiedAt = ?, customerNotifiedFor = ? WHERE id = ?"]);
+    assert.equal(notedBody.customerNotifiedStale, false);
+    assert.deepEqual(notedBody.customerNotifiedFor, { start: "2026-12-20", end: "2026-12-20" });
 
     let row = pieceCols();
     assert.equal(row.customerNotifiedAt, "2026-12-11T15:30:00.000Z");

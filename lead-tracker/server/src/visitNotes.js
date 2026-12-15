@@ -7,6 +7,63 @@ import { parsePayees } from "./payeeTracking.js";
 
 const NOTE_COLUMNS = new Set(["estimatedHours", "materialsPickupEnRoute", "materialsPickupLocation"]);
 
+// ── "customer told" and what they were told ───────────────────────────
+// When a visit is marked told we also save the dates and crew it had at
+// that moment (customerNotifiedFor). If the scheduler, the office or the bot
+// later moves the visit to other dates or another crew, "told" reads as out
+// of date: customerNotifiedAt comes back null and customerNotifiedStale is
+// true, so nobody assumes the customer knows the new date. Moving it back
+// makes it current again. A visit already started or done never reads as
+// out of date (starting it moves its start to today on purpose). Rows told
+// before this was saved have no customerNotifiedFor and read as current.
+
+function dateOnly(value) {
+  const v = String(value || "");
+  return /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null;
+}
+
+function crewIdsOf(piece, parts) {
+  const fromParts = (parts || []).map((p) => p.crewId).filter(Boolean);
+  const ids = fromParts.length ? fromParts : piece?.crewId ? [piece.crewId] : [];
+  return [...new Set(ids)].sort();
+}
+
+function partsOfPiece(pieceId) {
+  return db.prepare(`SELECT crewId FROM piece_parts WHERE pieceId = ?`).all(pieceId);
+}
+
+// what a visit looks like to the customer right now
+export function visitPlan(piece, parts = piece?.parts) {
+  const start = dateOnly(piece?.startDate);
+  return { start, end: dateOnly(piece?.endDate) || start, crews: crewIdsOf(piece, parts) };
+}
+
+function parsePlan(raw) {
+  try {
+    const v = JSON.parse(raw || "null");
+    return v && typeof v === "object" ? { start: v.start || null, end: v.end || null, crews: Array.isArray(v.crews) ? v.crews : [] } : null;
+  } catch {
+    return null;
+  }
+}
+
+const samePlan = (a, b) => a.start === b.start && a.end === b.end && a.crews.join(",") === b.crews.join(",");
+
+// { customerNotifiedAt, customerNotifiedStale, customerNotifiedFor }
+// piece needs startDate, endDate, crewId, startedAt, doneAt, customerNotifiedAt,
+// customerNotifiedFor; parts is [{ crewId }] (defaults to piece.parts).
+export function notifiedState(piece, parts = piece?.parts) {
+  const at = piece?.customerNotifiedAt || null;
+  const told = at ? parsePlan(piece.customerNotifiedFor) : null;
+  const underway = !!(piece?.startedAt || piece?.doneAt);
+  const stale = !!(at && told && !underway && !samePlan(told, visitPlan(piece, parts || [])));
+  return {
+    customerNotifiedAt: stale ? null : at,
+    customerNotifiedStale: stale,
+    customerNotifiedFor: told ? { start: told.start, end: told.end } : null,
+  };
+}
+
 export function dispatchVisitFields(lead, piece) {
   const details = parseJobDetails(lead?.jobDetails);
   const payees = parsePayees(lead?.payees);
@@ -24,14 +81,15 @@ export function dispatchVisitFields(lead, piece) {
     estimatedHours: Number.isFinite(hours) ? hours : null,
     materialsPickupEnRoute: !!piece?.materialsPickupEnRoute,
     materialsPickupLocation: piece?.materialsPickupLocation || "",
-    customerNotifiedAt: piece?.customerNotifiedAt || null,
+    ...notifiedState(piece),
   };
 }
 
 function visitRow(id) {
   return db
     .prepare(
-      `SELECT id, leadId, estimatedHours, materialsPickupEnRoute, materialsPickupLocation, customerNotifiedAt
+      `SELECT id, leadId, crewId, startDate, endDate, startedAt, doneAt, estimatedHours,
+              materialsPickupEnRoute, materialsPickupLocation, customerNotifiedAt, customerNotifiedFor
          FROM job_pieces WHERE id = ?`
     )
     .get(id);
@@ -46,7 +104,7 @@ export function publicVisitNotes(row) {
     estimatedHours: Number.isFinite(hours) ? hours : null,
     materialsPickupEnRoute: !!row.materialsPickupEnRoute,
     materialsPickupLocation: row.materialsPickupLocation || "",
-    customerNotifiedAt: row.customerNotifiedAt || null,
+    ...notifiedState(row, partsOfPiece(row.id)),
   };
 }
 
@@ -79,7 +137,8 @@ export function saveVisitNotes(pieceId, body) {
   return { ok: true, visit: publicVisitNotes(visitRow(pieceId)) };
 }
 
-// The only column this writes is customerNotifiedAt.
+// Writes only customerNotifiedAt and customerNotifiedFor (the visit's dates
+// and crew right now, so a later move shows "told" as out of date).
 export function setCustomerNotified(pieceId, at) {
   const existing = visitRow(pieceId);
   if (!existing) return { error: "Visit not found", status: 404 };
@@ -91,7 +150,8 @@ export function setCustomerNotified(pieceId, at) {
   } else if (at === undefined) {
     value = new Date().toISOString();
   }
-  db.prepare(`UPDATE job_pieces SET customerNotifiedAt = ? WHERE id = ?`).run(value, pieceId);
+  const plan = value ? JSON.stringify(visitPlan(existing, partsOfPiece(pieceId))) : null;
+  db.prepare(`UPDATE job_pieces SET customerNotifiedAt = ?, customerNotifiedFor = ? WHERE id = ?`).run(value, plan, pieceId);
   const row = visitRow(pieceId);
-  return { ok: true, pieceId: row.id, leadId: row.leadId, customerNotifiedAt: row.customerNotifiedAt || null };
+  return { ok: true, pieceId: row.id, leadId: row.leadId, ...notifiedState(row, partsOfPiece(row.id)) };
 }

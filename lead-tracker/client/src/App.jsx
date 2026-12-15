@@ -9329,8 +9329,12 @@ function VisitTimeFields({ piece, canEdit, onSave }) {
             : ""}
         </div>
       )}
-      <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: COLORS.muted, marginTop: 6 }}>
-        {piece.customerNotifiedAt ? `Customer told ${fmtDateTime(piece.customerNotifiedAt)}` : "Customer hasn't been told yet"}
+      <div style={{ fontFamily: FONT_BODY, fontSize: 13, color: piece.customerNotifiedStale ? COLORS.rust : COLORS.muted, marginTop: 6 }}>
+        {piece.customerNotifiedAt
+          ? `Customer told ${fmtDateTime(piece.customerNotifiedAt)}`
+          : piece.customerNotifiedStale
+            ? `Dates changed since the customer was told${piece.customerNotifiedFor?.start ? ` (told ${fmtDate(piece.customerNotifiedFor.start)})` : ""}. Tell them again.`
+            : "Customer hasn't been told yet"}
       </div>
     </div>
   );

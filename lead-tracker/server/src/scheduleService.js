@@ -4,6 +4,7 @@ import { localDateKey } from "./businessTime.js";
 import { parseJobDetails } from "./jobDetails.js";
 import { logMove } from "./activityLog.js";
 import { cleanPhone, cleanEmail } from "./contactInfo.js";
+import { notifiedState, visitPlan } from "./visitNotes.js";
 import {
   buildSchedule,
   crewForType,
@@ -415,6 +416,14 @@ export function confirmLead(leadId) {
     if (s.slots[p.id]) lock.run(s.slots[p.id].start, p.id);
   }
   safeReschedule();
+  // pressing it means the customer knows these dates, so every visit not
+  // yet underway reads as told, for the dates it has now. (The other way
+  // round, the bot marking one visit told, does not lock or confirm.)
+  const now = new Date().toISOString();
+  const told = db.prepare(`UPDATE job_pieces SET customerNotifiedAt = ?, customerNotifiedFor = ? WHERE id = ?`);
+  for (const p of piecesOf(leadId).filter((p) => !p.startedAt && !p.doneAt)) {
+    told.run(now, JSON.stringify(visitPlan(p)), p.id);
+  }
 }
 
 // a date typed on the job itself (the lead card's Start date): it's the
@@ -498,7 +507,7 @@ export function pieceSummaries(leadId) {
       estimatedHours: p.estimatedHours == null ? null : Number(p.estimatedHours),
       materialsPickupEnRoute: !!p.materialsPickupEnRoute,
       materialsPickupLocation: p.materialsPickupLocation || "",
-      customerNotifiedAt: p.customerNotifiedAt || null,
+      ...notifiedState(p),
       parts: (p.parts || []).map((part) => ({
         id: part.id,
         types: part.types,

@@ -12,11 +12,18 @@ import { isValidBotRequest, botMayUse } from "../botAuth.js";
 //
 // A valid `Authorization: Bearer <BOT_API_KEY>` header counts as the owner on
 // the job-side routes listed in botAuth.js (never "employee" routes, payroll,
-// backups, Drive or settings). GET /api/clock is read-only for that key.
+// backups, Drive or settings, and never deletes, payees, share links or
+// estimates). GET /api/clock is read-only for that key. The right key on a
+// route it may not use gets 403.
 // The passcode cookie login is unchanged.
 export function requireAuth(minRole = "viewer") {
   return (req, res, next) => {
-    if (minRole !== "employee" && req.headers.authorization && botMayUse(req.baseUrl, req.method) && isValidBotRequest(req.headers.authorization)) {
+    if (minRole !== "employee" && req.headers.authorization && isValidBotRequest(req.headers.authorization)) {
+      // the right key on a route it isn't allowed: say so plainly rather
+      // than a 401 that looks like a bad key
+      if (!botMayUse(req.baseUrl, req.method, req.path)) {
+        return res.status(403).json({ error: "Not available to the bot key" });
+      }
       req.role = "owner";
       req.bot = true;
       return next();

@@ -77,7 +77,8 @@ test("requireAuth: bearer works on job routes, not elsewhere; bad/missing falls 
   const good = { authorization: `Bearer ${process.env.BOT_API_KEY}` };
   assert.equal(run("owner", { baseUrl: "/api/schedule", headers: good }).nexted, true);
   assert.equal(run("owner", { baseUrl: "/api/leads", headers: good }).nexted, true);
-  assert.equal(run("owner", { baseUrl: "/api/payroll", headers: good }).status, 401);
+  // right key, wrong route: refused outright (403) instead of a "bad key" 401
+  assert.equal(run("owner", { baseUrl: "/api/payroll", headers: good }).status, 403);
   assert.equal(run("employee", { baseUrl: "/api/timeclock", headers: good }).status, 401);
   assert.equal(run("owner", { baseUrl: "/api/schedule", headers: { authorization: "Bearer wrong" } }).status, 401);
   assert.equal(run("owner", { baseUrl: "/api/schedule" }).status, 401);

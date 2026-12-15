@@ -317,6 +317,10 @@ environment variable (set it where the other secrets live; never commit it).
   `/api/auth/me`. **GET `/api/clock/status`** is also allowed, and only as a read: the key cannot
   POST, punch the clock, or send On my way. Payroll, backups, Google Drive, settings, house
   measuring and the employee time clock still need the passcode login.
+- **Never on those routes either:** any DELETE, payees and payee payments (and the payee PDF),
+  customer share links, and starting/drafting estimates (`start-estimate`, `draft-estimate`,
+  `estimate-basics`, `trade-answers`). The right key on any route it may not use gets **403**
+  ("Not available to the bot key"); a wrong or missing key gets 401.
 - The normal passcode/cookie login is unchanged.
 - To rotate the key, change `BOT_API_KEY` and restart; the old key stops working immediately.
 
@@ -340,8 +344,17 @@ curl -X PATCH -H "Authorization: Bearer $BOT_API_KEY" -H "Content-Type: applicat
 
 `GET /api/schedule/snapshot` is the same shape as `GET /api/schedule` and adds, on each visit:
 `instructions` (the job notes), `subInstructions` (`[{ id, name, instructions }]` for subs who have
-instructions), `estimatedHours`, `materialsPickupEnRoute`, `materialsPickupLocation`, and
-`customerNotifiedAt`. It does not reschedule or write.
+instructions), `estimatedHours`, `materialsPickupEnRoute`, `materialsPickupLocation`,
+`customerNotifiedAt`, `customerNotifiedStale` and `customerNotifiedFor`. It does not reschedule or write.
+
+**Customer told:** marking a visit told also saves the dates and crew it had then. If the visit
+later moves (new dates or another crew, by the scheduler, the office or the bot),
+`customerNotifiedAt` comes back `null`, `customerNotifiedStale` is `true`, and
+`customerNotifiedFor` (`{ start, end }`) says which dates the customer heard, so the bot knows to
+tell them again. Moving it back makes it current again; a started or done visit never goes stale.
+The bot marking a visit told does **not** lock dates or move the job to Scheduled. The office
+**Confirm** ("the customer's been told") does lock dates and also marks every visit not yet
+underway as told.
 
 ```bash
 # record that the customer was told about this visit (writes only that timestamp)

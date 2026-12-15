@@ -275,14 +275,16 @@ router.patch("/pieces/:id/details", requireAuth("viewer"), (req, res) => {
 });
 
 // Bot (or the office) records that the customer was told about this visit.
-// Writes customerNotifiedAt and nothing else. Omit `at` to use the current
-// time; send `at: null` to clear it.
+// Writes customerNotifiedAt (and the dates/crew it was told for) and nothing
+// else: it does not lock dates or change the job's stage. Omit `at` to use
+// the current time; send `at: null` to clear it.
 router.post("/pieces/:id/customer-notified", requireAuth("viewer"), (req, res) => {
   const body = req.body || {};
   const at = "at" in body ? body.at : undefined;
   const result = setCustomerNotified(req.params.id, at);
   if (result.error) return res.status(result.status).json({ error: result.error });
-  res.json({ pieceId: result.pieceId, leadId: result.leadId, customerNotifiedAt: result.customerNotifiedAt });
+  const { ok, ...body2 } = result;
+  res.json(body2);
 });
 
 router.post("/pieces/:id/started", requireAuth("viewer"), (req, res) => {

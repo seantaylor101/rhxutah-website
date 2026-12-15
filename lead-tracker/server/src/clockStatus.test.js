@@ -155,14 +155,15 @@ describe("clock status", { concurrency: 1 }, () => {
     assert.equal((await fetch(url, { headers: { Authorization: "Bearer not-the-key" } })).status, 401);
     const badDate = await fetch(`${base}/api/clock/status?date=2026-13-40`, { headers });
     assert.equal(badDate.status, 400);
+    // the right key on a write it may not do: 403, not a "bad key" 401
     const posted = await fetch(url, { method: "POST", headers, body: "{}" });
-    assert.equal(posted.status, 401);
+    assert.equal(posted.status, 403);
     const postedOther = await fetch(`${base}/api/clock/on-my-way`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ pieceId: "ada-gutters" }),
     });
-    assert.equal(postedOther.status, 401);
+    assert.equal(postedOther.status, 403);
 
     const res = await fetch(url, { headers });
     assert.equal(res.status, 200);

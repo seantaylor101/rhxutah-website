@@ -240,6 +240,9 @@ db.exec(`CREATE INDEX IF NOT EXISTS idx_job_pieces_leadId ON job_pieces (leadId)
     db.exec(`ALTER TABLE job_pieces ADD COLUMN materialsPickupLocation TEXT NOT NULL DEFAULT ''`);
   }
   if (!pieceColumns.has("customerNotifiedAt")) db.exec(`ALTER TABLE job_pieces ADD COLUMN customerNotifiedAt TEXT`);
+  // the dates and crew the customer was told about (JSON), so a later move
+  // shows "told" as out of date. Empty on rows told before this existed.
+  if (!pieceColumns.has("customerNotifiedFor")) db.exec(`ALTER TABLE job_pieces ADD COLUMN customerNotifiedFor TEXT`);
 }
 // older versions saved some start dates as full timestamps; the scheduler
 // and everything since use plain "YYYY-MM-DD"
